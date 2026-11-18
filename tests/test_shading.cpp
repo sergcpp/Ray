@@ -1527,7 +1527,7 @@ void test_complex_mat5_dir_light(const char *arch_list[], std::string_view prefe
 }
 
 void test_complex_mat5_sun_light(const char *arch_list[], std::string_view preferred_device) {
-    const int SampleCount = 22;
+    const int SampleCount = 24;
     const int PixThres = 3650;
 
     Ray::principled_mat_desc_t metal_mat_desc;

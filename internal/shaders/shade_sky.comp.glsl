@@ -124,8 +124,8 @@ vec3 PhaseWrenninge(float mu) {
 // dC is the low lod sample of density at the given sample position.
 float GetLightEnergy(const float dl, const float dC, const vec3 phase_probability) {
     // Wrenninge multi scatter approximation
-    const vec3 exp_scale = vec3(0.8, 0.1, 0.002);
-    const vec3 total_scale = vec3(2.0, 0.8, 0.4);
+    const vec3 exp_scale = vec3(SKY_CLOUD_EXP_SCALE_R, SKY_CLOUD_EXP_SCALE_G, SKY_CLOUD_EXP_SCALE_B);
+    const vec3 total_scale = vec3(SKY_CLOUD_GAIN_R, SKY_CLOUD_GAIN_G, SKY_CLOUD_GAIN_B);
     const vec3 intensity_curve = exp(-dl * exp_scale);
     return dot(total_scale * phase_probability, intensity_curve);
 }
@@ -298,6 +298,10 @@ float GetCloudsDensity(vec3 local_position, out float out_local_height, out floa
     out_height_fraction =
         (out_local_height - g_atmosphere_params.clouds_height_beg) / (g_atmosphere_params.clouds_height_end - g_atmosphere_params.clouds_height_beg);
 
+    if (out_height_fraction < 0.0 || out_height_fraction > 1.0) {
+        return 0.0;
+    }
+
     const vec2 weather_uv = SKY_CLOUDS_OFFSET_SCALE * vec2(local_position.x + g_atmosphere_params.clouds_offset_x,
                                                            local_position.z + g_atmosphere_params.clouds_offset_z);
     const vec3 weather_sample = textureLod(g_weather_tex, weather_uv, 0.0).xyz;
@@ -324,16 +328,20 @@ float GetCloudsDensity(vec3 local_position, out float out_local_height, out floa
     local_position.xz += vec2(g_atmosphere_params.clouds_flutter_x, g_atmosphere_params.clouds_flutter_z);
 
     const float noise_read = textureLod(g_noise3d_tex, local_position, 0.0).x;
+    const float edge_min = 0.6 * noise_read;
+    const float edge_width = max((1.0 - edge_min) * (1.0 - SKY_CLOUDS_EDGE_SHARPNESS), 1e-4);
     return 3.0 * mix(max(0.0, 1.0 - cloud_type * 2.0), 1.0, out_height_fraction) *
-           remap(cloud_coverage, 0.6 * noise_read);
+           saturate((cloud_coverage - edge_min) / edge_width);
 }
 
 float TraceCloudShadow(const float rand_offset, vec3 ray_start, const vec3 ray_dir) {
     const vec4 clouds_intersection = CloudsIntersection(ray_start, ray_dir);
     if (clouds_intersection.w > 0) {
-        const int SampleCount = 24;
+        // Always cover the whole shell chord: grazing sun chords reach tens of km, a fixed 16 m
+        // step marches out of the deck and lets light through (shafts along the horizon).
+        const int SampleCount = 64;
 
-        const float StepSize = 16.0;
+        const float StepSize = (clouds_intersection.w - max(clouds_intersection.y, 0.0)) / float(SampleCount);
         vec3 pos = ray_start + (max(clouds_intersection.y, 0.0) + rand_offset * StepSize) * ray_dir;
 
         float ret = 0.0;
@@ -345,7 +353,7 @@ float TraceCloudShadow(const float rand_offset, vec3 ray_start, const vec3 ray_d
             pos += ray_dir * StepSize;
         }
 
-        return ret * StepSize;
+        return SKY_CLOUD_EXTINCTION * ret * StepSize;
     }
     return 0.0;
 }
@@ -389,16 +397,18 @@ vec3 IntegrateScatteringMain(const vec3 ray_start, const vec3 ray_dir, float ray
             const vec2 planet_intersection = PlanetIntersection(local_position, g_params.light_dir.xyz);
             float planet_shadow = planet_intersection.x > 0 ? 0.0 : 1.0;
             if (use_clouds_shadow && planet_shadow > 0.0) {
-                const float mask = saturate(-0.2 - dot(ray_dir, g_params.light_dir.xyz));
-                planet_shadow *= mix(exp(-TraceCloudShadow(rand_offset_shadow, local_position, g_params.light_dir.xyz)), 1.0, mask);
+                planet_shadow *= exp(-TraceCloudShadow(rand_offset_shadow, local_position, g_params.light_dir.xyz));
             }
 
             vec2 uv2 = saturate(vec2(view_zenith_cos_angle * 0.5 + 0.5, local_height / g_atmosphere_params.atmosphere_height));
             uv2 = vec2(from_unit_to_sub_uvs(uv2.x, SKY_MULTISCATTER_LUT_RES), from_unit_to_sub_uvs(uv2.y, SKY_MULTISCATTER_LUT_RES));
-            const vec3 multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+            vec3 multiscattered_lum = vec3(0.0);
+            if (SKY_SINGLE_SCATTER == 0) {
+                multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+            }
 
             const vec3 phase_times_scattering = medium.scattering_ray * phase_r + medium.scattering_mie * phase_m;
-            S += (planet_shadow * light_transmittance * phase_times_scattering + multiscattered_lum * medium.scattering) * g_params.light_col_point.xyz;
+            S += planet_shadow * (light_transmittance * phase_times_scattering + multiscattered_lum * medium.scattering) * g_params.light_col_point.xyz;
         } else if (g_atmosphere_params.moon_radius > 0.0) {
             // moon reflection contribution
             const float view_zenith_cos_angle = dot(g_atmosphere_params.moon_dir.xyz, up_vector);
@@ -412,10 +422,13 @@ vec3 IntegrateScatteringMain(const vec3 ray_start, const vec3 ray_dir, float ray
 
             vec2 uv2 = saturate(vec2(view_zenith_cos_angle * 0.5 + 0.5, local_height / g_atmosphere_params.atmosphere_height));
             uv2 = vec2(from_unit_to_sub_uvs(uv2.x, SKY_MULTISCATTER_LUT_RES), from_unit_to_sub_uvs(uv2.y, SKY_MULTISCATTER_LUT_RES));
-            const vec3 multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+            vec3 multiscattered_lum = vec3(0.0);
+            if (SKY_SINGLE_SCATTER == 0) {
+                multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+            }
 
             const vec3 phase_times_scattering = medium.scattering_ray * moon_phase_r + medium.scattering_mie * moon_phase_m;
-            S += moon_irradiance * (cloud_shadow * light_transmittance * phase_times_scattering + multiscattered_lum * medium.scattering);
+            S += moon_irradiance * cloud_shadow * (light_transmittance * phase_times_scattering + multiscattered_lum * medium.scattering);
         }
 
         // 1 is the integration of luminance over the 4pi of a sphere, and assuming an isotropic phase function
@@ -653,7 +666,7 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
     if (clouds_intersection.y > 0.0 && light_brightness > 0.0) {
         const float pre_atmosphere_ray_length = min(ray_length, clouds_intersection.y);
 
-        total_radiance += IntegrateScatteringMain(ray_start, ray_dir, pre_atmosphere_ray_length, rand_offset_main, rand_offset_shadow, SKY_PRE_ATMOSPHERE_SAMPLE_COUNT, true, total_transmittance);
+        total_radiance += IntegrateScatteringMain(ray_start, ray_dir, pre_atmosphere_ray_length, rand_offset_main, rand_offset_shadow, SKY_PRE_ATMOSPHERE_SAMPLE_COUNT, false, total_transmittance);
     }
 
     //
@@ -686,7 +699,9 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
                     vec2 uv2 = saturate(vec2(view_zenith_cos_angle * 0.5 + 0.5, local_height / g_atmosphere_params.atmosphere_height));
                     uv2 = vec2(from_unit_to_sub_uvs(uv2.x, SKY_MULTISCATTER_LUT_RES),
                                from_unit_to_sub_uvs(uv2.y, SKY_MULTISCATTER_LUT_RES));
-                    multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+                    if (SKY_SINGLE_SCATTER == 0) {
+                        multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+                    }
                 }
                 {
                     const float view_zenith_cos_angle = dot(moon_dir, up_vector);
@@ -696,7 +711,9 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
                     vec2 uv2 = saturate(vec2(view_zenith_cos_angle * 0.5 + 0.5, local_height / g_atmosphere_params.atmosphere_height));
                     uv2 = vec2(from_unit_to_sub_uvs(uv2.x, SKY_MULTISCATTER_LUT_RES),
                                from_unit_to_sub_uvs(uv2.y, SKY_MULTISCATTER_LUT_RES));
-                    moon_multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+                    if (SKY_SINGLE_SCATTER == 0) {
+                        moon_multiscattered_lum = textureLod(g_multiscatter_lut, uv2, 0.0).xyz;
+                    }
                 }
             }
 
@@ -707,7 +724,7 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
                 vec3 up_vector;
                 const float local_density = GetCloudsDensity(local_position, local_height, height_fraction, up_vector);
                 if (local_density > 0.0) {
-                    const float local_transmittance = exp(-local_density * step_size);
+                    const float local_transmittance = exp(-SKY_CLOUD_EXTINCTION * local_density * step_size);
                     const float ambient_visibility = (0.75 + 1.5 * max(0.0, height_fraction - 0.1));
 
                     if (g_params.light_dir.y > -0.025) {
@@ -716,17 +733,23 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
                         const float planet_shadow = planet_intersection.x > 0 ? 0.0 : 1.0;
                         const float cloud_shadow = TraceCloudShadow(rand_offset_shadow, local_position, g_params.light_dir.xyz);
 
+                        const float light_term = SKY_SINGLE_SCATTER != 0
+                            ? exp(-cloud_shadow) * CloudPhaseFunction(costh)
+                            : GetLightEnergy(cloud_shadow, local_density, phase_w);
                         clouds += total_transmittance *
-                                (planet_shadow * GetLightEnergy(cloud_shadow, local_density, phase_w) +
-                                ambient_visibility * multiscattered_lum) *
+                                (planet_shadow * light_term +
+                                SKY_CLOUD_AMBIENT_GAIN * ambient_visibility * multiscattered_lum) *
                                 (1.0 - local_transmittance) * light_transmittance * g_params.light_col_point.xyz;
                     } else if (g_atmosphere_params.moon_radius > 0.0) {
                         // moon reflection contribution
                         const float cloud_shadow = TraceCloudShadow(rand_offset_shadow, local_position, moon_dir);
 
+                        const float light_term = SKY_SINGLE_SCATTER != 0
+                            ? exp(-cloud_shadow) * CloudPhaseFunction(moon_costh)
+                            : GetLightEnergy(cloud_shadow, local_density, moon_phase_w);
                         clouds += moon_irradiance * total_transmittance *
-                                (GetLightEnergy(cloud_shadow, local_density, moon_phase_w) +
-                                ambient_visibility * moon_multiscattered_lum) *
+                                (light_term +
+                                SKY_CLOUD_AMBIENT_GAIN * ambient_visibility * moon_multiscattered_lum) *
                                 (1.0 - local_transmittance) * moon_transmittance;
                     }
 
@@ -750,7 +773,8 @@ vec3 IntegrateScattering(vec3 ray_start, const vec3 ray_dir, float ray_length, u
     //
     // Cirrus clouds
     //
-    if (planet_intersection.x < 0 && clouds_intersection.y > 0 && g_atmosphere_params.cirrus_clouds_amount > 0.0 && light_brightness > 0.0) {
+    // Cirrus is not modeled by the PT integrator, so the SS comparison mode excludes it too
+    if (SKY_SINGLE_SCATTER == 0 && planet_intersection.x < 0 && clouds_intersection.y > 0 && g_atmosphere_params.cirrus_clouds_amount > 0.0 && light_brightness > 0.0) {
         vec2 cirrus_coords =
             3e-4 * vec2(g_atmosphere_params.clouds_offset_z, g_atmosphere_params.clouds_offset_x) + 0.8 * ray_dir.zx / (abs(ray_dir.y) + 0.02);
         cirrus_coords.y += 1.75;

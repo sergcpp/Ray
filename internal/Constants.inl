@@ -185,6 +185,21 @@ const int SKY_MAIN_ATMOSPHERE_SAMPLE_COUNT = 12;
 const int SKY_CLOUDS_SAMPLE_COUNT = 48;
 const float SKY_CLOUDS_HORIZON_CUTOFF = 0.005f;
 const float SKY_CLOUDS_OFFSET_SCALE = 0.00007f;
+// sigma_t per density unit; density reads as LWC g/m3, sigma = 0.75*LWC/r_eff_um. Mirrors Eng PT_CLOUD_EXTINCTION
+const float SKY_CLOUD_EXTINCTION = 0.1f;
+// coverage edge sharpness ramp, 0 = soft HZD remap. Mirrors Eng CLOUDS_EDGE_SHARPNESS
+const float SKY_CLOUDS_EDGE_SHARPNESS = 0.92f;
+// Wrenninge MS fit: per-channel optical-depth scale and gain inside GetLightEnergy. dl is true tau.
+const float SKY_CLOUD_EXP_SCALE_R = 0.8f;
+const float SKY_CLOUD_EXP_SCALE_G = 0.2f;
+const float SKY_CLOUD_EXP_SCALE_B = 0.02f;
+const float SKY_CLOUD_GAIN_R = 2.1f;
+const float SKY_CLOUD_GAIN_G = 0.84f;
+const float SKY_CLOUD_GAIN_B = 0.42f;
+// 1 = pure single-scatter march (no Wrenninge fit, no MS LUT), matches against the Eng PT integrator
+const int SKY_SINGLE_SCATTER = 0;
+// gain of the air multiscatter LUT term inside the cloud march; the PT has no such term
+const float SKY_CLOUD_AMBIENT_GAIN = 1.0f;
 // Normalizes the mean linear value of the moon texture (~0.318) to the physical lunar albedo (~0.113), so that
 // shading the textured disc matches the analytical MoonIrradiance() term that uses moon_albedo directly
 const float SKY_MOON_TEX_SCALE = 0.356f;
