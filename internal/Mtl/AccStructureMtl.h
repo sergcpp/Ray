@@ -39,7 +39,17 @@ class AccStructure {
 
     MTL::AccelerationStructure *mtl_handle() const { return as_; }
     const std::vector<MTL::AccelerationStructure *> &blas_refs() const { return blas_refs_; }
-    void set_blas_refs(std::vector<MTL::AccelerationStructure *> refs) { blas_refs_ = std::move(refs); }
+    // the list is retained: RemoveMesh can drop a BLAS while the TLAS still names it for useResource
+    void set_blas_refs(std::vector<MTL::AccelerationStructure *> refs) {
+        ReleaseBlasRefs();
+
+        blas_refs_ = std::move(refs);
+        for (MTL::AccelerationStructure *blas : blas_refs_) {
+            if (blas != nullptr) {
+                blas->retain();
+            }
+        }
+    }
 
     void Init(Context *ctx, MTL::AccelerationStructure *as) {
         Free();
@@ -51,11 +61,21 @@ class AccStructure {
             as_->release();
             as_ = nullptr;
         }
-        blas_refs_.clear();
+        ReleaseBlasRefs();
     }
 
     explicit operator bool() const { return as_ != nullptr; }
     bool ready() const { return as_ != nullptr; }
+
+  private:
+    void ReleaseBlasRefs() {
+        for (MTL::AccelerationStructure *blas : blas_refs_) {
+            if (blas != nullptr) {
+                blas->release();
+            }
+        }
+        blas_refs_.clear();
+    }
 };
 
 } // namespace Mtl

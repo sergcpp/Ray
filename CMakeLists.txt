@@ -321,6 +321,7 @@ set(MTL_SOURCE_FILES internal/CoreMtl.h
                      internal/Mtl/ContextMtl.h
                      internal/Mtl/ContextMtl.cpp
                      internal/Mtl/DebugMarkerMtl.h
+                     internal/Mtl/DebugMarkerMtl.cpp
                      internal/Mtl/DrawCallMtl.h
                      internal/Mtl/DrawCallMtl.cpp
                      internal/Mtl/FenceMtl.h

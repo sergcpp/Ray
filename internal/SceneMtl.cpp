@@ -1,6 +1,8 @@
 #include "SceneMtl.h"
 
+#include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -88,15 +90,17 @@ bool Ray::Mtl::Scene::InitBindlessArray_nolock() {
     args->release();
     arg_desc->release();
     if (!bindless_tex_data_.encoder) {
+        // the shared caller only logs and returns, leaving use_bindless_ true: kernels would then bind
+        // a nil arg buffer (address 0) and corrupt images silently, so fail loudly like BufferMtl does
         log_->Error("Failed to create Metal bindless argument encoder!");
-        return false;
+        std::abort();
     }
 
     bindless_tex_data_.arg_buf =
         ctx_->device()->newBuffer(bindless_tex_data_.encoder->encodedLength(), MTL::ResourceStorageModeShared);
     if (!bindless_tex_data_.arg_buf) {
         log_->Error("Failed to allocate Metal bindless argument buffer!");
-        return false;
+        std::abort();
     }
     bindless_tex_data_.encoder->setArgumentBuffer(bindless_tex_data_.arg_buf, 0);
     bindless_tex_data_.mtl_tex_ptrs.assign(tex_cap, nullptr);
@@ -104,6 +108,7 @@ bool Ray::Mtl::Scene::InitBindlessArray_nolock() {
 }
 
 void Ray::Mtl::Scene::SetBindlessTextureSlot_nolock(const uint32_t index, const Image &tex) {
+    assert(bindless_tex_data_.encoder); // InitBindlessArray_nolock aborts if the table could not be built
     MTL::Texture *tex_mtl = tex.mtl();
     bindless_tex_data_.encoder->setTextures(&tex_mtl, NS::Range::Make(index, 1));
     bindless_tex_data_.mtl_tex_ptrs[index] = tex_mtl;
@@ -203,15 +208,6 @@ std::pair<uint32_t, uint32_t> Ray::Mtl::Scene::Build_HWRT_BLAS_nolock(uint32_t v
 }
 
 void Ray::Mtl::Scene::Rebuild_HWRT_TLAS_nolock() {
-    struct RTGeoInstance {
-        uint32_t indices_start;
-        uint32_t vertices_start;
-        uint32_t material_index;
-        uint32_t flags;
-    };
-    static_assert(sizeof(RTGeoInstance) == 16, "!");
-
-    std::vector<RTGeoInstance> geo_instances;
     std::vector<MTL::AccelerationStructureUserIDInstanceDescriptor> instances;
     SmallVector<NS::Object *, 16> blas_refs;
     // The RT AS TLAS leaves tlas_root_ empty, but the ray-sort hash still needs the root bbox
@@ -235,10 +231,8 @@ void Ray::Mtl::Scene::Rebuild_HWRT_TLAS_nolock() {
         }
 
         auto &blas = rt_mesh_blases_[m.node_index];
-        blas.geo_index = uint32_t(geo_instances.size());
-        blas.geo_count = 0;
-
-        geo_instances.emplace_back(RTGeoInstance{}); // VK keeps this per-instance table zero-filled: no shader binds it
+        // Metal has no per-instance geometry table: the BLAS carries the triangles and the instance
+        // descriptor carries the transform, so nothing is staged for shaders to index
 
         instances.emplace_back();
         auto &new_instance = instances.back();
@@ -265,11 +259,6 @@ void Ray::Mtl::Scene::Rebuild_HWRT_TLAS_nolock() {
     // instanceCount 0 is legal: the TLAS builds empty and queries miss cleanly (verified on M4),
     // so an instance-less scene still binds a valid AS - no VK-style dummy instance needed.
     if (!instances.empty()) {
-        Buffer geo_data_stage_buf{"RT GeoData Stage Buf", ctx_, eBufType::Upload,
-                                  uint32_t(geo_instances.size() * sizeof(RTGeoInstance))};
-        memcpy(geo_data_stage_buf.Map(), geo_instances.data(), geo_instances.size() * sizeof(RTGeoInstance));
-        geo_data_stage_buf.Unmap();
-
         Buffer instance_stage_buf{
             "RT Instance Stage Buf", ctx_, eBufType::Upload,
             uint32_t(instances.size() * sizeof(MTL::AccelerationStructureUserIDInstanceDescriptor))};
@@ -277,18 +266,14 @@ void Ray::Mtl::Scene::Rebuild_HWRT_TLAS_nolock() {
                instances.size() * sizeof(MTL::AccelerationStructureUserIDInstanceDescriptor));
         instance_stage_buf.Unmap();
 
-        rt_geo_data_buf_ =
-            Buffer{"RT GeoData Buf", ctx_, eBufType::Storage, uint32_t(geo_instances.size() * sizeof(RTGeoInstance))};
         rt_instance_buf_ =
             Buffer{"RT Instance Buf", ctx_, eBufType::Storage,
                    uint32_t(instances.size() * sizeof(MTL::AccelerationStructureUserIDInstanceDescriptor))};
 
         CommandBuffer cmd_buf = ctx_->BeginSingleTimeCommands();
-        CopyBufferToBuffer(geo_data_stage_buf, 0, rt_geo_data_buf_, 0, geo_data_stage_buf.size(), cmd_buf);
         CopyBufferToBuffer(instance_stage_buf, 0, rt_instance_buf_, 0, instance_stage_buf.size(), cmd_buf);
         ctx_->EndSingleTimeCommands(cmd_buf);
 
-        geo_data_stage_buf.FreeImmediate();
         instance_stage_buf.FreeImmediate();
     }
 
@@ -336,10 +321,15 @@ void Ray::Mtl::Scene::Rebuild_HWRT_TLAS_nolock() {
     as_enc->endEncoding();
     ctx_->EndSingleTimeCommands(tlas_cmd_buf);
 
+    // useResource list is deduplicated: repeated instances of one mesh share a BLAS, and the
+    // per-instance array the descriptor indexes (blas_arr) is a separate, un-deduplicated list
     std::vector<MTL::AccelerationStructure *> blas_handles;
+    blas_handles.reserve(blas_refs.size());
     for (NS::Object *o : blas_refs) {
-        blas_handles.push_back((MTL::AccelerationStructure *)o);
+        blas_handles.push_back(static_cast<MTL::AccelerationStructure *>(o));
     }
+    std::sort(blas_handles.begin(), blas_handles.end());
+    blas_handles.erase(std::unique(blas_handles.begin(), blas_handles.end()), blas_handles.end());
     rt_tlas_.Init(ctx_, tlas);
     rt_tlas_.set_blas_refs(std::move(blas_handles));
 

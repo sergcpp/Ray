@@ -59,12 +59,14 @@ class MemAllocator {
     struct MemPool {
         MTL::Heap *heap;
         uint32_t size;
+        uint32_t hwm; // ever-allocated byte watermark: below = recycled memory, above = fresh zero pages
     };
 
     MTL::StorageMode storage_mode_;
     FreelistAlloc alloc_;
     SmallVector<MemPool, 8> pools_;
-    SmallVector<uint32_t, 8> pool_hwm_; // ever-allocated byte watermark per pool: below = recycled memory
+    // growth base: pools_.back() can be a released slot (size 0) or the vector empty (ctor failed)
+    uint32_t last_pool_size_ = 0;
 
     bool AllocateNewPool(uint32_t size);
 

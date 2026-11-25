@@ -78,9 +78,11 @@ void ZeroHeapRange(MemAllocation &alloc, NS::UInteger bytes) {
     }
     const NS::UInteger pool_size = alloc.owner->pool_size(alloc.pool);
     assert(bytes <= pool_size - alloc.offset);
-    MTL::Buffer *cover = alloc.owner->heap(alloc.pool)->newBuffer(bytes, MTL::StorageModeShared, alloc.offset);
+    // a placed buffer must sit on a 256-byte boundary, but heapTextureSizeAndAlign may place a
+    // texture lower than that, so cover the pool from offset 0 and zero only the reused range
+    MTL::Buffer *cover = alloc.owner->heap(alloc.pool)->newBuffer(pool_size, MTL::StorageModeShared, 0);
     if (cover) {
-        memset(cover->contents(), 0, bytes);
+        memset(static_cast<char *>(cover->contents()) + alloc.offset, 0, bytes);
         cover->release();
     }
 #else
@@ -119,7 +121,7 @@ static MTL::Texture *CreateTexture(Context *ctx, const ImgParams &p, const eForm
         // exact container size+alignment from the driver: placement does not validate containment,
         // an estimated size silently overlaps neighbors
         const MTL::SizeAndAlign sa = ctx->device()->heapTextureSizeAndAlign(desc);
-        if (sa.size <= 0xffffffffull) {
+        if (sa.size <= 0xffffffffull && sa.align) { // align 0 would divide by zero in FreelistAlloc::Alloc
             out_alloc = mem_allocs->Allocate(uint32_t(sa.align), uint32_t(sa.size), MTL::StorageModeShared);
             if (out_alloc) {
                 ZeroHeapRange(out_alloc, sa.size);
@@ -237,7 +239,11 @@ void Ray::Mtl::Image::Free() {
         real_format_ = eFormat::Undefined;
         params.format = eFormat::Undefined;
     }
-    allocation_.Release();
+    if (ctx_) {
+        ctx_->DeferPoolFree(std::move(allocation_));
+    } else { // default-constructed Image: nothing was ever placed in a heap
+        allocation_.Release();
+    }
 }
 
 void Ray::Mtl::Image::Init(const ImgParams &p, MemAllocators *mem_allocs, ILog *log) {
@@ -314,7 +320,8 @@ bool Ray::Mtl::Image::Realloc(const int w, const int h, int mip_count, const int
     if (old_handle.tex) {
         old_handle.tex->release();
     }
-    allocation_ = std::move(new_alloc); // frees the old block: caller's copy CB completes before reuse (sync submits)
+    ctx_->DeferPoolFree(std::move(allocation_)); // the ObjC texture is refcounted, its heap range is not
+    allocation_ = std::move(new_alloc);
 
     params = p;
     real_format_ = new_real_format;

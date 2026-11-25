@@ -118,7 +118,7 @@ class Scene : public SceneCommon {
 
     struct MeshBlas {
         AccStructure acc;
-        uint32_t geo_index, geo_count;
+        uint32_t geo_index, geo_count; // Metal has no geometry table: unused there, so keep them defined
         FreelistAlloc::Allocation mem_alloc;
     };
     Cpu::SparseStorage<MeshBlas> rt_mesh_blases_;

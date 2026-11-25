@@ -158,9 +158,16 @@ void BindBindlessExtra(Context &ctx, CommandBuffer cmd_buf, const Pipeline &pipe
     const MslBindingDesc *d = pipeline.descr_array();
     assert(d);
     MTL::ComputeCommandEncoder *enc = ctx.ComputeEncoder(cmd_buf);
+    // Re-encode the table on every dispatch: one encoded at scene setup goes stale and the
+    // driver then samples wrong textures (intermittent MTL-only corruption, see AGENTS.md).
+    bindless_tex.encoder->setArgumentBuffer(bindless_tex.arg_buf, 0);
+    if (bindless_tex.tex_count) {
+        bindless_tex.encoder->setTextures(bindless_tex.mtl_tex_ptrs.data(), NS::Range::Make(0, bindless_tex.tex_count));
+    }
     enc->setBuffer(bindless_tex.arg_buf, 0, static_cast<NS::UInteger>(d->msl_index));
     // textures reachable only through the arg buffer must be registered with each encoder (Metal
-    // docs); the AGX driver tolerates it missing, but the contract is explicit
+    // docs); the AGX driver tolerates it missing, but the contract is explicit, and caching this
+    // walk by encoder id is off-contract.
     for (uint32_t i = 0; i != bindless_tex.tex_count; ++i) {
         if (bindless_tex.mtl_tex_ptrs[i]) {
             enc->useResource(bindless_tex.mtl_tex_ptrs[i], MTL::ResourceUsageSample);
@@ -174,9 +181,10 @@ void BindBindlessExtra(Context &ctx, CommandBuffer cmd_buf, const Pipeline &pipe
 #include "RendererGPU_kernels.h"
 #undef NS
 
-// Metal submit is fully synchronous (EndSingleTimeCommands waits), so the VK fence/semaphore
-// dance collapses to Begin/End pairs; backend_frame stays 0 and only drives deferred cleanup
-// and the per-frame uniform ring.
+// RenderScene/DenoiseImage record into one async CB per call (VK-mirrored): BeginRenderCommands
+// waits the reused slot's completion semaphore, EndRenderCommands commits without waiting and
+// rotates backend_frame. One-shot scene/setup CBs stay synchronous (Begin/EndSingleTimeCommands)
+// and use the dedicated sync uniform-ring slot; the single queue is FIFO, so ordering holds.
 
 Ray::Mtl::Renderer::Renderer(const settings_t &s, ILog *log,
                              const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {
@@ -340,11 +348,9 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
     memcpy(cache_grid_params.cam_pos_curr, cam.origin, 3 * sizeof(float));
     cache_grid_params.exposure = cam_exposure;
 
-    // previous frame is complete (synchronous submit): retire it before recording
+    // retire the slot before consuming its previous session's stats (VK-mirrored): waits the
+    // slot semaphore, resolves stage timestamps, then BeginRenderCommands' call is a no-op
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
-    ctx_->DestroyDeferredResources(ctx_->backend_frame);
-    ctx_->ResetUniformRing();
-    ctx_->frame_cpu_synced[ctx_->backend_frame] = true;
 
     stats_.time_primary_ray_gen_us = ctx_->GetTimestampIntervalDurationUs(
         timestamps_[ctx_->backend_frame].primary_ray_gen[0], timestamps_[ctx_->backend_frame].primary_ray_gen[1]);
@@ -383,7 +389,18 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
                                                  timestamps_[ctx_->backend_frame].secondary_shadow[i + 1]);
     }
 
-    CommandBuffer cmd_buf = ctx_->BeginSingleTimeCommands();
+    if (ctx_->stage_stats_enabled()) { // the per-CB GPU windows are the point of this build
+        // read the pair here rather than the stats field: the app's GetStats+ResetStats runs
+        // after DenoiseImage and would leave this line showing 0
+        const uint64_t denoise_us = ctx_->GetTimestampIntervalDurationUs(ctx_->denoise_id_[0], ctx_->denoise_id_[1]);
+        ctx_->log()->Info("MTL stage us: p-gen %llu p-trace %llu p-shade %llu p-shadow %llu "
+                          "s-sort %llu s-trace %llu s-shade %llu s-shadow %llu denoise %llu",
+                          stats_.time_primary_ray_gen_us, stats_.time_primary_trace_us, stats_.time_primary_shade_us,
+                          stats_.time_primary_shadow_us, stats_.time_secondary_sort_us, stats_.time_secondary_trace_us,
+                          stats_.time_secondary_shade_us, stats_.time_secondary_shadow_us, denoise_us);
+    }
+
+    CommandBuffer cmd_buf = ctx_->BeginRenderCommands();
 
     DebugMarker render_scene_marker(ctx_.get(), cmd_buf, "Ray::RenderScene");
 
@@ -593,25 +610,20 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
 
     render_scene_marker.End();
 
-    ctx_->EndSingleTimeCommands(cmd_buf);
+    ctx_->EndRenderCommands(cmd_buf);
 
     frame_dirty_ = base_color_dirty_ = depth_normals_dirty_ = true;
 }
 
 void Ray::Mtl::Renderer::DenoiseImage(const RegionContext &region) {
-    CommandBuffer cmd_buf = ctx_->BeginSingleTimeCommands();
+    CommandBuffer cmd_buf = ctx_->BeginRenderCommands();
 
-    ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
-    ctx_->DestroyDeferredResources(ctx_->backend_frame);
-    ctx_->ResetUniformRing();
-
-    stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                  timestamps_[ctx_->backend_frame].denoise[1]);
+    stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(ctx_->denoise_id_[0], ctx_->denoise_id_[1]);
     stats_.time_denoise_span_us = stats_.time_denoise_us;
 
     DebugMarker denoise_marker(ctx_.get(), cmd_buf, "Ray::DenoiseImage");
 
-    timestamps_[ctx_->backend_frame].denoise[0] = ctx_->WriteTimestamp(cmd_buf, true);
+    ctx_->denoise_id_[0] = ctx_->WriteTimestamp(cmd_buf, true);
 
     const rect_t &rect = region.rect();
 
@@ -631,26 +643,21 @@ void Ray::Mtl::Renderer::DenoiseImage(const RegionContext &region) {
                          final_buf_);
     }
 
-    timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+    ctx_->denoise_id_[1] = ctx_->WriteTimestamp(cmd_buf, false);
 
     denoise_marker.End();
 
-    ctx_->EndSingleTimeCommands(cmd_buf);
+    ctx_->EndRenderCommands(cmd_buf);
 }
 
 void Ray::Mtl::Renderer::DenoiseImage(const int pass, const RegionContext &region) {
-    CommandBuffer cmd_buf = ctx_->BeginSingleTimeCommands();
+    CommandBuffer cmd_buf = ctx_->BeginRenderCommands();
 
     if (pass == 0) {
-        ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
-        ctx_->DestroyDeferredResources(ctx_->backend_frame);
-        ctx_->ResetUniformRing();
-
-        stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                      timestamps_[ctx_->backend_frame].denoise[1]);
+        stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(ctx_->denoise_id_[0], ctx_->denoise_id_[1]);
         stats_.time_denoise_span_us = stats_.time_denoise_us;
 
-        timestamps_[ctx_->backend_frame].denoise[0] = ctx_->WriteTimestamp(cmd_buf, true);
+        ctx_->denoise_id_[0] = ctx_->WriteTimestamp(cmd_buf, true);
     }
 
     //////////////////////////////////////////////////////////////////////////////////
@@ -857,13 +864,13 @@ void Ray::Mtl::Renderer::DenoiseImage(const int pass, const RegionContext &regio
                            tonemap_params_.inv_gamma, r, w_, h_, *weights, offsets->dec_conv0_weight,
                            offsets->dec_conv0_bias, raw_filtered_buf_, final_buf_);
 
-        timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+        ctx_->denoise_id_[1] = ctx_->WriteTimestamp(cmd_buf, false);
     } break;
     }
 
     //////////////////////////////////////////////////////////////////////////////////
 
-    ctx_->EndSingleTimeCommands(cmd_buf);
+    ctx_->EndRenderCommands(cmd_buf);
 }
 
 void Ray::Mtl::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext &region) {
@@ -948,7 +955,6 @@ void Ray::Mtl::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContex
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
-    ctx_->ResetUniformRing();
 
     stats_.time_cache_update_us = ctx_->GetTimestampIntervalDurationUs(
         timestamps_[ctx_->backend_frame].cache_update[0], timestamps_[ctx_->backend_frame].cache_update[1]);

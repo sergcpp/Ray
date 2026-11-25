@@ -18,7 +18,10 @@ Ray::Mtl::MemAllocator::MemAllocator(std::string_view name, Context *ctx, const 
     : name_(name), ctx_(ctx), growth_factor_(growth_factor), max_pool_size_(max_pool_size),
       storage_mode_(storage_mode) {
     assert(growth_factor_ > 1.0f);
-    AllocateNewPool(initial_pool_size);
+    if (!AllocateNewPool(initial_pool_size)) {
+        ctx_->log()->Error("Failed to create initial Metal memory pool '%s' (%u bytes)!", name_.c_str(),
+                           initial_pool_size);
+    }
 }
 
 Ray::Mtl::MemAllocator::~MemAllocator() {
@@ -43,15 +46,14 @@ bool Ray::Mtl::MemAllocator::AllocateNewPool(const uint32_t size) {
     desc->release();
 
     if (new_heap) {
+        last_pool_size_ = size;
         const uint16_t pool_ndx = alloc_.AddPool(size);
         if (pool_ndx < pools_.size()) {
             // AddPool recycles the index of a removed pool
             assert(pools_[pool_ndx].heap == nullptr);
-            pools_[pool_ndx] = {new_heap, size};
-            pool_hwm_[pool_ndx] = 0;
+            pools_[pool_ndx] = {new_heap, size, 0};
         } else {
-            pools_.emplace_back(MemPool{new_heap, size});
-            pool_hwm_.push_back(0);
+            pools_.emplace_back(MemPool{new_heap, size, 0});
         }
     }
     return new_heap != nullptr;
@@ -63,7 +65,7 @@ Ray::Mtl::MemAllocation Ray::Mtl::MemAllocator::Allocate(const uint32_t alignmen
     if (allocation.block == 0xffffffff) {
         const uint32_t required_size = FreelistAlloc::rounded_size(size + alignment);
         const bool res = AllocateNewPool(
-            std::max(required_size, std::min(max_pool_size_, uint32_t(pools_.back().size * growth_factor_))));
+            std::max(required_size, std::min(max_pool_size_, uint32_t(last_pool_size_ * growth_factor_))));
         if (!res) {
             // allocation failed (out of memory)
             return {};
@@ -81,8 +83,9 @@ Ray::Mtl::MemAllocation Ray::Mtl::MemAllocator::Allocate(const uint32_t alignmen
     new_alloc.owner = this;
 
     const FreelistAlloc::Range range = alloc_.GetBlockRange(allocation.block);
-    new_alloc.reused = range.offset + range.size <= pool_hwm_[allocation.pool];
-    pool_hwm_[allocation.pool] = std::max(pool_hwm_[allocation.pool], range.offset + range.size);
+    uint32_t &hwm = pools_[allocation.pool].hwm;
+    new_alloc.reused = range.offset + range.size <= hwm;
+    hwm = std::max(hwm, range.offset + range.size);
 
     return new_alloc;
 }
@@ -93,8 +96,7 @@ void Ray::Mtl::MemAllocator::Free(const uint32_t block, const uint16_t pool) {
     if (alloc_.GetFirstOccupiedBlock(pool).size == 0) {
         alloc_.RemovePool(pool);
         pools_[pool].heap->release();
-        pools_[pool] = {nullptr, 0};
-        pool_hwm_[pool] = 0;
+        pools_[pool] = {nullptr, 0, 0};
     }
 
     assert(alloc_.IntegrityCheck());

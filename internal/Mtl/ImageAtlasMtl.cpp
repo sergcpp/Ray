@@ -251,24 +251,18 @@ bool Ray::Mtl::ImageAtlas::Resize(const int pages_count) {
         desc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageShaderWrite);
         desc->setStorageMode(MTL::StorageModeShared);
 
-        NS::UInteger page_bytes;
-        if (IsCompressedFormat(real_format_)) {
-            const NS::UInteger bpr =
-                NS::UInteger(GetBlockCount(res_[0], 1, real_format_)) * NS::UInteger(GetBlockLenBytes(real_format_));
-            page_bytes = bpr * NS::UInteger(GetBlockCount(res_[1], 1, real_format_));
-        } else {
-            page_bytes = NS::UInteger(res_[0]) * NS::UInteger(res_[1]) * NS::UInteger(GetPerPixelDataLen(real_format_));
-        }
-        // conservative container size: page rounding per page + row-align slack + headroom
-        const NS::UInteger bytes =
-            (((page_bytes * NS::UInteger(std::max(pages_count, 1)) + 16383) / 16384) * 16384) + page_bytes / 8 + 65536;
-
-        new_alloc = ctx_->default_mem_allocs()->Allocate(16384, uint32_t(bytes), MTL::StorageModeShared);
-        if (new_alloc) {
-            ZeroHeapRange(new_alloc, bytes);
-            new_img = new_alloc.owner->heap(new_alloc.pool)->newTexture(desc, new_alloc.offset);
-            if (!new_img) {
-                new_alloc = MemAllocation{};
+        // exact container size+alignment from the driver: placement does not validate containment,
+        // an estimated size silently overlaps neighbors
+        const MTL::SizeAndAlign sa = ctx_->device()->heapTextureSizeAndAlign(desc);
+        if (sa.size <= 0xffffffffull && sa.align) {
+            new_alloc =
+                ctx_->default_mem_allocs()->Allocate(uint32_t(sa.align), uint32_t(sa.size), MTL::StorageModeShared);
+            if (new_alloc) {
+                ZeroHeapRange(new_alloc, sa.size);
+                new_img = new_alloc.owner->heap(new_alloc.pool)->newTexture(desc, new_alloc.offset);
+                if (!new_img) {
+                    new_alloc = MemAllocation{};
+                }
             }
         }
         if (!new_img) {
@@ -311,7 +305,8 @@ bool Ray::Mtl::ImageAtlas::Resize(const int pages_count) {
         img_->release();
     }
     img_ = new_img;
-    allocation_ = std::move(new_alloc); // frees the old block after the (completed) page copies
+    ctx_->DeferPoolFree(std::move(allocation_)); // in-flight render CBs may still read the old pages
+    allocation_ = std::move(new_alloc);
 
     SamplingParams params;
     params.filter = filter_;

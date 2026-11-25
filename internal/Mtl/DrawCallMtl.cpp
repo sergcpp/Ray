@@ -52,7 +52,8 @@ static void BindAll(MTL::ComputeCommandEncoder *enc, const Pipeline &pi, Span<co
             assert(b.handle.acc_struct);
             enc->setAccelerationStructure(b.handle.acc_struct->mtl_handle(), NS::UInteger(d->msl_index));
             // Metal needs the referenced BLAS marked resident in every tracing pass,
-            // otherwise the driver evicts them and IAS queries silently miss (Apple forums guidance)
+            // otherwise the driver evicts them and IAS queries silently miss (Apple forums guidance).
+            // Must be re-marked for every dispatch, not once per encoder (see AGENTS.md).
             for (MTL::AccelerationStructure *blas : b.handle.acc_struct->blas_refs()) {
                 enc->useResource(blas, MTL::ResourceUsageRead);
             }

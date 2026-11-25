@@ -1,9 +1,14 @@
 #pragma once
 
+#include <atomic>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include <dispatch/dispatch.h>
 
 #include "../SmallVector.h"
 #include "ApiMtl.h"
@@ -40,8 +45,11 @@ class Context {
 
     // uniform params staging (VK push constants / DX root params analog)
     static const uint32_t UniformRingSize = 1u << 20;
-    MTL::Buffer *uniform_ring_[MaxFramesInFlight] = {};
-    uint32_t uniform_ring_pos_[MaxFramesInFlight] = {};
+    // one extra ring slot (index MaxFramesInFlight) serves synchronous one-shot CBs, so they
+    // never stomp the ring data of an in-flight async render CB
+    MTL::Buffer *uniform_ring_[MaxFramesInFlight + 1] = {};
+    uint32_t uniform_ring_pos_[MaxFramesInFlight + 1] = {};
+    int ring_slot_ = MaxFramesInFlight; // slot the next UniformSlice() call writes into
     MTL::SamplerState *dummy_sampler_ = nullptr;
 
   public:
@@ -89,7 +97,7 @@ class Context {
     bool image_blit_supported() const { return false; }
 
     // Bindless capacity: argument-buffer texture handles are only bound-address limited,
-    // so we comfortably clear the renderer's >=16384 bindless gate
+    // so we comfortably clear the renderer's >=16384 bindless gate. Policy choice, not a driver query.
     uint32_t max_sampled_images() const { return 65536u; }
 
     // spirv-cross emits the device-argument-buffer (Tier 2) form for set-1 bindless arrays
@@ -104,6 +112,12 @@ class Context {
     MTL::RenderCommandEncoder *RenderEncoder(CommandBuffer cmd_buf, MTL::RenderPassDescriptor *rpd);
     void EndEncoders();
 
+    // Debug markers push/pop on the command buffer and must not message a committed one:
+    // stage-stats mode rebinds the CB mid-marker, so markers check the CB is still being recorded.
+    // Compared against recording_cb_, not render_cmd_bufs_[backend_frame]: a single-time CB is a
+    // perfectly good marker host and is never that buffer (UpdateSpatialCache/ResolveSpatialCache).
+    bool recording_cmd_buf(CommandBuffer cb) const { return cb == recording_cb_; }
+
     // VK pipeline-barrier semantics for TransitionResourceStates: Metal B2+ may overlap
     // adjacent dispatches in one encoder, so barriers encode onto the currently open encoder
     MTL::ComputeCommandEncoder *openComputeEncoder() const { return compute_encoder_; }
@@ -111,14 +125,35 @@ class Context {
 
     // retained until EndSingleTimeCommands; matches the VK/DX helpers the shared scene
     // code calls around one-shot uploads
+    // ring_slot_ switches to the sync slot; safe to reset because every sync CB is waited on
     CommandBuffer BeginSingleTimeCommands();
     void EndSingleTimeCommands(CommandBuffer cmd_buf);
 
-    MTL::Buffer *UniformSlice(uint32_t size, uint32_t &out_offset);
-    void ResetUniformRing();
+    void WaitAllRenderCommands(); // block until every in-flight async CB completed
 
-    int WriteTimestamp(CommandBuffer cmd_buf, bool start);
+    // VK-mirrored async render loop: Begin waits the reused slot's completion semaphore,
+    // End commits without waiting and rotates backend_frame (VK fence/semaphore analog)
+    CommandBuffer BeginRenderCommands();
+    void EndRenderCommands(CommandBuffer cmd_buf);
+
+    // CB-window bookkeeping for the stage estimator (see the CbWin comment): every CB that starts
+    // recording gets a fresh index, and its completion handler publishes its GPU window against it
+    void BeginCbWindow();
+    void PushCbWindow(int cb_index, int first_id, int last_id, uint64_t us);
+
+    // MTL::Event chain: the only reliable inter-CB ordering on this driver (FIFO + implicit hazards
+    // fail for async-committed CBs). Signal+commit share one lock: values signal in commit order.
+    void ChainEventWait(CommandBuffer cb);
+    void ChainEventSignalAndCommit(CommandBuffer cb);
+
+    MTL::Buffer *UniformSlice(uint32_t size, uint32_t &out_offset); // writes into ring_slot_
+
+    // Stage-stats mode: a start/end pair becomes its own command buffer (cb is rebound, hence the
+    // reference), so the stage's duration is that CB's real GPUStartTime..GPUEndTime window.
+    int WriteTimestamp(CommandBuffer &cmd_buf, bool start);
     uint64_t GetTimestampIntervalDurationUs(int query_start, int query_end) const;
+
+    bool stage_stats_enabled() const { return stage_stats_; }
 
     bool ReadbackTimestampQueries(int i);
     void DestroyDeferredResources(int i);
@@ -126,25 +161,97 @@ class Context {
     int backend_frame = 0;
     bool render_finished_semaphore_is_set[MaxFramesInFlight] = {};
 
+    // per-slot in-flight CB + completion semaphore (VK draw_cmd_bufs_/in_flight_fences_ analog);
+    // a single queue is FIFO, so the fence and the render-finished semaphore collapse into one.
+    // VK/DX read this to decide whether to reset queries; MTL resets unconditionally in
+    // BeginRenderCommands, so the writes here (and from the shared set_command_buffer) are dead state.
     bool frame_cpu_synced[MaxFramesInFlight] = {};
 
-    // coarse timestamps (exact ones would need MTLCounterSampleBuffer): WriteTimestamp records CPU times,
-    // completed CBs add their GPUStartTime..GPUEndTime span; interval duration = the GPU busy time
-    // of the segment (period since previous Readback) scaled over the interval's CPU recording span
-    struct TsSeg {
-        int lo_id, hi_id;
-        uint64_t span_us, gpu_busy_us;
+    // Coarse stage timestamps: AGX has no dispatch-boundary counter sampling (see AGENTS.md), so
+    // WriteTimestamp records CPU times and every committed CB reports its real GPUStartTime..GPUEndTime
+    // window. An interval [q0,q1] maps to the CBs recorded between its two stamps (one queue, so CB
+    // commit order is stamp order) and sums their windows, prorating the two boundary CBs by the
+    // stamp times that fall inside them. A stage sharing one CB with its neighbours (the render pass)
+    // gets its recording-span share of that CB; a stage with a CB per pass (the 16-pass UNet denoise)
+    // gets their exact sum. Attribution is by CB, not by when the completion handler ran - that is
+    // what makes the denoise passes, whose GPU work lands long after they were recorded, measurable.
+    struct CbWin {
+        int cb_index;          // absolute CB index, matches the ts_cb_ entries
+        int first_id, last_id; // stamps recorded into the CB, -1 when it carried none
+        uint64_t us;
     };
+    // The window must outlast the gap between a frame's stamps and the stats read that asks about
+    // them: the render-stage stamps are read ~MaxFramesInFlight frames late. Measured ~18 CBs per
+    // frame (1 render + 16 UNet denoise passes + a sync CB), so 512 is ~28 frames of margin.
+    static constexpr int CbWinHistory = 512;
+    // Stamp ids are absolute counters; ts_cpu_/ts_cb_ keep only the tail from ts_id_base_ (trimmed to
+    // the retained CB windows), so an unbounded run cannot grow them and no in-flight interval is dropped.
+    // cur_cb_/cb_first_id_/cb_last_id_ (and sync_segs_, ring_slot_) are single-instance recording
+    // state: a single-time CB opened while a render CB is being recorded would clobber it. Recording
+    // is serialized today (scene edits on the loader thread, rendering on the main thread) - the same
+    // assumption the event chain and the uniform ring make (§3.2/§3.4 of the review).
+    int ts_id_base_ = 0;
     std::vector<uint64_t> ts_cpu_ = {};
-    std::vector<TsSeg> ts_segs_ = {};
-    TsSeg open_seg_ = {-1, -1, 0, 0};
-    uint64_t gpu_busy_us_ = 0;
+    std::vector<int> ts_cb_ = {}; // CB each stamp was written into, parallel to ts_cpu_
+    int cb_counter_ = 0;          // absolute CB index, never reused
+    int cur_cb_ = 0;              // CB the stamps are currently recorded into
+    int cb_first_id_ = -1;        // first/last stamp recorded into cur_cb_
+    int cb_last_id_ = -1;
+    // pushed from CB completion-handler threads; a single FIFO queue means that is commit order
+    std::deque<CbWin> cb_wins_;
+    mutable std::mutex cb_win_mtx_;
+    // The denoise pair cannot live in the per-slot timestamp arrays: each pass of the multi-pass
+    // overload is its own Begin/End pair and rotates the slot, so [0] and [1] never meet.
+    int denoise_id_[2] = {-1, -1};
+
+    // Stage-stats mode: a timed stage gets its own command buffer, so its duration is that CB's real
+    // GPUStartTime..GPUEndTime window (counter sampling is unusable here, see AGENTS.md). Segment ids
+    // are tagged so GetTimestampIntervalDurationUs can tell them from estimator intervals; the window
+    // is written by the CB's completion handler with a generation stamp, so a handler that has not
+    // run yet reads 0 instead of a stale frame's number.
+    static constexpr int SegIdTag = 1 << 30;
+    static constexpr int SegWinSlots =
+        4096; // ids never repeat, so a slot collision needs 4096 segs between write and read
+    bool stage_stats_ = false;
+    int seg_counter_ = 0;     // absolute segment index, never reused
+    int cur_seg_ = -1;        // stage the current CB belongs to, -1 for an untimed gap CB
+    int open_stage_seg_ = -1; // stage whose end stamp has not arrived yet, may continue on later CBs
+    bool gap_cb_ = true;      // current CB has carried no timed stage yet
+    std::atomic<uint64_t> seg_win_[SegWinSlots] = {};
+    std::atomic<int> seg_gen_[SegWinSlots] = {};
+    std::vector<int> sync_segs_; // segments opened inside the current single-time CB
+
+    CommandBuffer OpenChainedCB(); // end encoders, new chained+registered CB
+    void CommitSegmentCB(CommandBuffer cb, int seg_id);
+    int next_seg_id(); // the only place seg_counter_ advances: keeps the id-space restart universal
+
+    // The CB currently being recorded (render or single-time). The "am I mid-frame" probes must use
+    // this and not encoded_cmd_buf_: no encoder is open at the head of a frame or between a
+    // stage-stats segment commit and that stage's first dispatch.
+    CommandBuffer recording_cb_ = nullptr;
+
+    CommandBuffer render_cmd_bufs_[MaxFramesInFlight] = {};
+    dispatch_semaphore_t semaphores_[MaxFramesInFlight] = {};
+    // VK render_finished_semaphore(prev_frame) analog, but EVERY CB (render + one-shot sync)
+    // joins this monotonic chain: measured here, FIFO alone lets async CBs overlap silently
+    MTL::Event *frame_event_ = nullptr;
+    uint64_t frame_event_value_ = 0;
+    std::mutex frame_event_mtx_; // sync-CB paths record from worker threads
 
     // VK-mirrored call-site drains only: Metal frees happen immediately (ObjC refcounting
     // keeps in-flight CBs' resources alive), these vectors stay empty
     std::vector<MTL::Buffer *> bufs_to_destroy[MaxFramesInFlight];
     std::vector<MTL::Texture *> images_to_destroy[MaxFramesInFlight];
     std::vector<MTL::SamplerState *> samplers_to_destroy[MaxFramesInFlight];
+
+    // Heap-range reuse vs in-flight CBs: refcounting keeps a freed resource's storage alive for the
+    // CBs that bound it, but its placement offset returns to FreelistAlloc at once and can be
+    // re-handed to a new allocation aliasing a range an async CB is still reading. Park the block
+    // until the newest CB that could reference it has retired.
+    void DeferPoolFree(MemAllocation &&alloc);
+    void ReleaseDeferredPoolFrees(int slot);
+    std::vector<MemAllocation> deferred_pool_frees_[MaxFramesInFlight];
+    std::mutex pool_free_mtx_;
 
     static int QueryAvailableDevices(ILog *log, gpu_device_t out_devices[], int capacity);
 };

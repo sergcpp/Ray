@@ -115,7 +115,9 @@ void Ray::Mtl::Buffer::Resize(const uint32_t new_size, const bool keep_content) 
         handle_.buf->release();
     }
 
-    // freeing the old block after the (completed) copy is safe: the renderer submits synchronously
+    // the ObjC object is refcounted, its heap range is not: park the old block until the CB that
+    // could still read it has retired, else the next allocation aliases live memory
+    ctx_->DeferPoolFree(std::move(allocation_));
     allocation_ = std::move(new_alloc);
     handle_.buf = new_buf;
     handle_.generation = g_GenCounter++;
@@ -127,7 +129,7 @@ void Ray::Mtl::Buffer::Free() {
         handle_.buf->release();
 
         handle_ = {};
-        allocation_.Release();
+        ctx_->DeferPoolFree(std::move(allocation_));
         size_ = 0;
     }
 }
@@ -137,6 +139,8 @@ void Ray::Mtl::Buffer::FreeImmediate() {
     if (handle_.buf != nullptr) {
         handle_.buf->release(); // Metal keeps the storage alive while command buffers reference it
         handle_ = {};
+        // callers pair this with EndSingleTimeCommands (queue drained) or CPU-side readback,
+        // so no in-flight CB can still touch the range - no deferral needed
         allocation_.Release();
         size_ = 0;
     }

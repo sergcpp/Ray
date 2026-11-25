@@ -338,6 +338,7 @@ class Renderer : public RendererBase {
     }
 
     void set_command_buffer(const GpuCommandBuffer cmd_buf) override {
+        // external_cmd_buf_ is honored by VK only - DX has no such hook, MTL interop is not implemented
         external_cmd_buf_ = cmd_buf;
         ctx_->frame_cpu_synced[cmd_buf.index] = false;
     }
