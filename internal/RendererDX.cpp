@@ -399,6 +399,7 @@ void Ray::Dx::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
 #endif
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+    HarvestDenoiseStats_();
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
     ctx_->default_descr_alloc()->Reset();
     ctx_->uniform_data_buf_offs[ctx_->backend_frame] = 0;
@@ -719,13 +720,10 @@ void Ray::Dx::Renderer::DenoiseImage(const RegionContext &region) {
 #endif
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+    HarvestDenoiseStats_();
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
     ctx_->default_descr_alloc()->Reset();
     ctx_->uniform_data_buf_offs[ctx_->backend_frame] = 0;
-
-    stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                  timestamps_[ctx_->backend_frame].denoise[1]);
-    stats_.time_denoise_span_us = stats_.time_denoise_us;
 
 #if RUN_IN_LOCKSTEP
     CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -770,6 +768,7 @@ void Ray::Dx::Renderer::DenoiseImage(const RegionContext &region) {
     }
 
     timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+    denoise_pending_frame_ = ctx_->backend_frame;
 
     //////////////////////////////////////////////////////////////////////////////////
 
@@ -817,13 +816,10 @@ void Ray::Dx::Renderer::DenoiseImage(const int pass, const RegionContext &region
 #endif
 
         ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+        HarvestDenoiseStats_();
         ctx_->DestroyDeferredResources(ctx_->backend_frame);
         ctx_->default_descr_alloc()->Reset();
         ctx_->uniform_data_buf_offs[ctx_->backend_frame] = 0;
-
-        stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                      timestamps_[ctx_->backend_frame].denoise[1]);
-        stats_.time_denoise_span_us = stats_.time_denoise_us;
 
 #if RUN_IN_LOCKSTEP
         cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -1061,6 +1057,7 @@ void Ray::Dx::Renderer::DenoiseImage(const int pass, const RegionContext &region
 
     if (pass == 15) {
         timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+        denoise_pending_frame_ = ctx_->backend_frame;
 
 #if RUN_IN_LOCKSTEP
         EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
@@ -1184,6 +1181,7 @@ void Ray::Dx::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
 #endif
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+    HarvestDenoiseStats_();
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
     ctx_->default_descr_alloc()->Reset();
     ctx_->uniform_data_buf_offs[ctx_->backend_frame] = 0;
@@ -1425,6 +1423,7 @@ void Ray::Dx::Renderer::ResetSpatialCache(const SceneBase &scene,
 #endif
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+    HarvestDenoiseStats_();
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
     ctx_->default_descr_alloc()->Reset();
     ctx_->uniform_data_buf_offs[ctx_->backend_frame] = 0;

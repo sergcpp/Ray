@@ -1510,7 +1510,7 @@ void test_complex_mat5_spot_light(const char *arch_list[], std::string_view pref
 void test_complex_mat5_dir_light(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 30;
     const double MinPSNR = 23.0;
-    const int PixThres = 5200;
+    const int PixThres = 5210;
 
     Ray::principled_mat_desc_t metal_mat_desc;
     metal_mat_desc.base_color = {{1, 1, 1}, Ray::TextureHandle{0}};

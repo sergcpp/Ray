@@ -22,9 +22,11 @@ struct BindlessTexData {
 
     // Bindless array (spvDescriptorSetBuffer1 at buffer(1)): AGX encoder stores driver-private indirect
     // indices, so slots are only writable via setTextures; bound per-dispatch with setBuffer.
+    // One table per in-flight frame (+ sync slot): a shared table is rewritten at record time.
     MTL::ArgumentEncoder *encoder = nullptr;
-    MTL::Buffer *arg_buf = nullptr;
-    // Same slots as arg_buf, for the per-dispatch useResource(Sample) registration
+    MTL::Buffer *arg_buf[MaxFramesInFlight + 1] = {};
+    // CPU mirror of the table, re-pushed into the current slot every dispatch; also drives the
+    // per-dispatch useResource(Sample) registration
     std::vector<MTL::Texture *> mtl_tex_ptrs;
     uint32_t tex_count = 0; // filled prefix of mtl_tex_ptrs, not the whole 64K table
 

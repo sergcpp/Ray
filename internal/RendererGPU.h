@@ -190,6 +190,20 @@ class Renderer : public RendererBase {
         int denoise[2];
     } timestamps_[MaxFramesInFlight] = {};
 
+    // VK/DX query ids index into the pool of the slot that recorded them, so the denoise interval is
+    // only readable when that very slot is read back again - pending until then.
+    int denoise_pending_frame_ = -1;
+
+    void HarvestDenoiseStats_() {
+        if (denoise_pending_frame_ != ctx_->backend_frame) {
+            return;
+        }
+        stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
+                                                                      timestamps_[ctx_->backend_frame].denoise[1]);
+        stats_.time_denoise_span_us = stats_.time_denoise_us;
+        denoise_pending_frame_ = -1;
+    }
+
     stats_t stats_ = {0};
 
     void kernel_GeneratePrimaryRays(CommandBuffer cmd_buf, const camera_t &cam, uint32_t rand_seed, const rect_t &rect,

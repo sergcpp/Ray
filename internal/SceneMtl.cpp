@@ -48,9 +48,11 @@ Ray::Mtl::Scene::~Scene() {
         bindless_tex_data_.encoder->release();
         bindless_tex_data_.encoder = nullptr;
     }
-    if (bindless_tex_data_.arg_buf) {
-        bindless_tex_data_.arg_buf->release();
-        bindless_tex_data_.arg_buf = nullptr;
+    for (MTL::Buffer *&buf : bindless_tex_data_.arg_buf) {
+        if (buf) {
+            buf->release();
+            buf = nullptr;
+        }
     }
     bindless_tex_data_.mtl_tex_ptrs.clear();
 }
@@ -73,7 +75,8 @@ bool Ray::Mtl::Scene::InitBindlessArray_nolock() {
     const uint32_t tex_cap = ctx_->max_sampled_images();
     assert(bindless_textures_.capacity() <= tex_cap);
 
-    if (bindless_tex_data_.arg_buf) { // re-run (SetEnvironment) reuses the arg table: rebuild = leak + dangling rebind
+    if (bindless_tex_data_.arg_buf[MaxFramesInFlight]) { // re-run (SetEnvironment) reuses the arg table: rebuild = leak
+                                                         // + dangling rebind
         return true;
     }
 
@@ -96,13 +99,17 @@ bool Ray::Mtl::Scene::InitBindlessArray_nolock() {
         std::abort();
     }
 
-    bindless_tex_data_.arg_buf =
-        ctx_->device()->newBuffer(bindless_tex_data_.encoder->encodedLength(), MTL::ResourceStorageModeShared);
-    if (!bindless_tex_data_.arg_buf) {
-        log_->Error("Failed to allocate Metal bindless argument buffer!");
-        std::abort();
+    // one table per in-flight frame plus the drained-sync slot: a single shared table is rewritten
+    // by the next frame's record-time re-encode while an earlier CB is still executing against it
+    for (int i = 0; i <= MaxFramesInFlight; ++i) {
+        bindless_tex_data_.arg_buf[i] =
+            ctx_->device()->newBuffer(bindless_tex_data_.encoder->encodedLength(), MTL::ResourceStorageModeShared);
+        if (!bindless_tex_data_.arg_buf[i]) {
+            log_->Error("Failed to allocate Metal bindless argument buffer!");
+            std::abort();
+        }
     }
-    bindless_tex_data_.encoder->setArgumentBuffer(bindless_tex_data_.arg_buf, 0);
+    bindless_tex_data_.encoder->setArgumentBuffer(bindless_tex_data_.arg_buf[MaxFramesInFlight], 0);
     bindless_tex_data_.mtl_tex_ptrs.assign(tex_cap, nullptr);
     return true;
 }
@@ -110,6 +117,9 @@ bool Ray::Mtl::Scene::InitBindlessArray_nolock() {
 void Ray::Mtl::Scene::SetBindlessTextureSlot_nolock(const uint32_t index, const Image &tex) {
     assert(bindless_tex_data_.encoder); // InitBindlessArray_nolock aborts if the table could not be built
     MTL::Texture *tex_mtl = tex.mtl();
+    // BindBindlessExtra leaves the encoder pointed at a frame slot; scene edits must not write a
+    // table an in-flight CB is reading, so retarget the drained-sync slot first.
+    bindless_tex_data_.encoder->setArgumentBuffer(bindless_tex_data_.arg_buf[MaxFramesInFlight], 0);
     bindless_tex_data_.encoder->setTextures(&tex_mtl, NS::Range::Make(index, 1));
     bindless_tex_data_.mtl_tex_ptrs[index] = tex_mtl;
     bindless_tex_data_.tex_count = std::max(bindless_tex_data_.tex_count, index + 1);
@@ -120,6 +130,7 @@ void Ray::Mtl::Scene::ClearBindlessTextureSlot_nolock(const uint32_t index) {
         return;
     }
     MTL::Texture *tex_mtl = nullptr;
+    bindless_tex_data_.encoder->setArgumentBuffer(bindless_tex_data_.arg_buf[MaxFramesInFlight], 0);
     bindless_tex_data_.encoder->setTextures(&tex_mtl, NS::Range::Make(index, 1));
     bindless_tex_data_.mtl_tex_ptrs[index] = nullptr;
 }

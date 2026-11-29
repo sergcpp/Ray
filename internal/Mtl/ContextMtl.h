@@ -49,7 +49,8 @@ class Context {
     // never stomp the ring data of an in-flight async render CB
     MTL::Buffer *uniform_ring_[MaxFramesInFlight + 1] = {};
     uint32_t uniform_ring_pos_[MaxFramesInFlight + 1] = {};
-    int ring_slot_ = MaxFramesInFlight; // slot the next UniformSlice() call writes into
+    // slot the next record-time CPU write targets: UniformSlice() and the bindless arg table
+    int ring_slot_ = MaxFramesInFlight;
     MTL::SamplerState *dummy_sampler_ = nullptr;
 
   public:
@@ -117,6 +118,10 @@ class Context {
     // Compared against recording_cb_, not render_cmd_bufs_[backend_frame]: a single-time CB is a
     // perfectly good marker host and is never that buffer (UpdateSpatialCache/ResolveSpatialCache).
     bool recording_cmd_buf(CommandBuffer cb) const { return cb == recording_cb_; }
+
+    // Slot for any GPU-visible table the CPU rewrites while recording (uniform ring, bindless arg
+    // table): the frame slot while its render CB is being recorded, else the drained one-shot slot.
+    int record_slot() const { return ring_slot_; }
 
     // VK pipeline-barrier semantics for TransitionResourceStates: Metal B2+ may overlap
     // adjacent dispatches in one encoder, so barriers encode onto the currently open encoder

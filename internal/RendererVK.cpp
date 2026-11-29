@@ -452,6 +452,7 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
     const bool reset_queries = !ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP;
     if (!ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP) {
         ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+        HarvestDenoiseStats_();
         ctx_->DestroyDeferredResources(ctx_->backend_frame);
         ctx_->default_descr_alloc()->Reset();
         ctx_->frame_cpu_synced[ctx_->backend_frame] = true;
@@ -812,13 +813,10 @@ void Ray::Vk::Renderer::DenoiseImage(const RegionContext &region) {
     const bool reset_queries = !ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP;
     if (!ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP) {
         ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+        HarvestDenoiseStats_();
         ctx_->DestroyDeferredResources(ctx_->backend_frame);
         ctx_->default_descr_alloc()->Reset();
     }
-
-    stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                  timestamps_[ctx_->backend_frame].denoise[1]);
-    stats_.time_denoise_span_us = stats_.time_denoise_us;
 
 #if RUN_IN_LOCKSTEP
     cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -861,6 +859,7 @@ void Ray::Vk::Renderer::DenoiseImage(const RegionContext &region) {
     }
 
     timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+    denoise_pending_frame_ = ctx_->backend_frame;
 
     //////////////////////////////////////////////////////////////////////////////////
 
@@ -923,14 +922,11 @@ void Ray::Vk::Renderer::DenoiseImage(const int pass, const RegionContext &region
         const bool reset_queries = !ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP;
         if (!ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP) {
             ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+            HarvestDenoiseStats_();
             ctx_->DestroyDeferredResources(ctx_->backend_frame);
             ctx_->default_descr_alloc()->Reset();
             ctx_->frame_cpu_synced[ctx_->backend_frame] = true;
         }
-
-        stats_.time_denoise_us = ctx_->GetTimestampIntervalDurationUs(timestamps_[ctx_->backend_frame].denoise[0],
-                                                                      timestamps_[ctx_->backend_frame].denoise[1]);
-        stats_.time_denoise_span_us = stats_.time_denoise_us;
 
 #if RUN_IN_LOCKSTEP
         cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -1176,6 +1172,7 @@ void Ray::Vk::Renderer::DenoiseImage(const int pass, const RegionContext &region
 
     if (pass == 15) {
         timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
+        denoise_pending_frame_ = ctx_->backend_frame;
 
 #ifdef RAY_ENABLE_GPU_DEBUG
         ctx_->api().vkCmdEndDebugUtilsLabelEXT(cmd_buf);
@@ -1344,6 +1341,7 @@ void Ray::Vk::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
     const bool reset_queries = !ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP;
     if (!ctx_->frame_cpu_synced[ctx_->backend_frame] || RUN_IN_LOCKSTEP) {
         ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+        HarvestDenoiseStats_();
         ctx_->DestroyDeferredResources(ctx_->backend_frame);
         ctx_->default_descr_alloc()->Reset();
         ctx_->frame_cpu_synced[ctx_->backend_frame] = true;
@@ -1636,6 +1634,7 @@ void Ray::Vk::Renderer::ResetSpatialCache(const SceneBase &scene,
 #endif
 
     ctx_->ReadbackTimestampQueries(ctx_->backend_frame);
+    HarvestDenoiseStats_();
     ctx_->DestroyDeferredResources(ctx_->backend_frame);
     ctx_->default_descr_alloc()->Reset();
 

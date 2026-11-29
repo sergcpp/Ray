@@ -154,17 +154,19 @@ namespace Ray::Mtl {
 // atlas mode never reaches this
 void BindBindlessExtra(Context &ctx, CommandBuffer cmd_buf, const Pipeline &pipeline,
                        const BindlessTexData &bindless_tex, SmallVector<Binding, 32> & /*bindings*/) {
-    assert(bindless_tex.arg_buf && bindless_tex.encoder);
+    assert(bindless_tex.arg_buf[0] && bindless_tex.encoder);
     const MslBindingDesc *d = pipeline.descr_array();
     assert(d);
     MTL::ComputeCommandEncoder *enc = ctx.ComputeEncoder(cmd_buf);
-    // Re-encode the table on every dispatch: one encoded at scene setup goes stale and the
-    // driver then samples wrong textures (intermittent MTL-only corruption, see AGENTS.md).
-    bindless_tex.encoder->setArgumentBuffer(bindless_tex.arg_buf, 0);
+    // Re-encode per dispatch into the *current frame's* table: a once-encoded table goes stale and
+    // a single shared table is rewritten by a later frame while an earlier CB still reads it.
+    MTL::Buffer *arg_buf = bindless_tex.arg_buf[ctx.record_slot()];
+    assert(arg_buf);
+    bindless_tex.encoder->setArgumentBuffer(arg_buf, 0);
     if (bindless_tex.tex_count) {
         bindless_tex.encoder->setTextures(bindless_tex.mtl_tex_ptrs.data(), NS::Range::Make(0, bindless_tex.tex_count));
     }
-    enc->setBuffer(bindless_tex.arg_buf, 0, static_cast<NS::UInteger>(d->msl_index));
+    enc->setBuffer(arg_buf, 0, static_cast<NS::UInteger>(d->msl_index));
     // textures reachable only through the arg buffer must be registered with each encoder (Metal
     // docs); the AGX driver tolerates it missing, but the contract is explicit, and caching this
     // walk by encoder id is off-contract.
