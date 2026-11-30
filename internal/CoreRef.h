@@ -307,6 +307,8 @@ void SampleMeshInTextureSpace(int iteration, int obj_index, int uv_layer, const 
 
 // Applies the index map: out_rays[i] = rays[perm[i]] (SIMD: lane l of out packet i is rays[perm[i*S+l]])
 int GatherRays(Span<const ray_data_t> rays, const uint32_t perm[], Span<ray_data_t> out_rays);
+// The hit twin of GatherRays: same lane-granular fetch order, so rays and hits stay paired by slot
+int GatherHits(Span<const hit_data_t> inters, const uint32_t perm[], Span<hit_data_t> out_inters);
 // Sorting of rays: produces the index map scan_values[dest] = source index, rays are never reordered in place
 int SortRays_CPU(Span<const ray_data_t> rays, const float root_min[3], const float cell_size[3], uint32_t hash_values[],
                  uint32_t scan_values[], ray_chunk_t chunks[], ray_chunk_t chunks_temp[]);

@@ -252,6 +252,7 @@ Ray::MaterialHandle Ray::Cpu::Scene::AddMaterial_nolock(const shading_node_desc_
     mat.normal_map_strength_unorm = pack_unorm_16(clamp(m.normal_map_intensity, 0.0f, 1.0f));
 
     const std::pair<uint32_t, uint32_t> ret = materials_.push(mat);
+    UpdateMaterialBucket_nolock(ret.first, m.type);
     return MaterialHandle{ret.first, ret.second};
 }
 
@@ -290,6 +291,7 @@ Ray::MaterialHandle Ray::Cpu::Scene::AddMaterial(const principled_mat_desc_t &m)
     std::unique_lock<std::shared_timed_mutex> lock(mtx_);
 
     const std::pair<uint32_t, uint32_t> rn = materials_.push(main_mat);
+    UpdateMaterialBucket_nolock(rn.first, eShadingNode::Principled);
     auto root_node = MaterialHandle{rn.first, rn.second};
     MaterialHandle emissive_node = InvalidMaterialHandle, transparent_node = InvalidMaterialHandle;
 

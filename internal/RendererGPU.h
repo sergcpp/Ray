@@ -27,6 +27,7 @@ struct scene_data_t {
     const Buffer &tri_indices;
     const Buffer &tri_materials;
     const Buffer &materials;
+    const Buffer &material_buckets;
     Span<const ImageAtlas> tex_atlases;
     const Buffer &atlas_textures;
     const SparseStorage<light_t> &lights;
@@ -61,13 +62,20 @@ class Renderer : public RendererBase {
     struct {
         Shader prim_rays_gen_simple, prim_rays_gen_adaptive;
         Shader intersect_scene_indirect, intersect_scene_primary, intersect_area_lights;
-        Shader shade_primary, shade_primary_sky, shade_primary_cache_update, shade_primary_cache_query,
-            shade_primary_cache_query_sky, shade_secondary, shade_secondary_sky, shade_secondary_cache_update,
-            shade_secondary_cache_query, shade_secondary_cache_query_sky;
+        // -DBUCKET permutations indexed by bucket id; slots 4 / 7 / 9 stay empty in the image-pass
+        // tables (Mix is resolved by the key, deferred-sky lanes go to shade_sky, void lanes
+        // contribute nothing). The cache-Update tables leave 4 / 7 empty but fill 9: there the
+        // deposit kernel records every surface hit, so a void lane must still store black.
+        Shader shade_primary_bucket[NUM_SHADING_BUCKETS], shade_primary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Shader shade_secondary_bucket[NUM_SHADING_BUCKETS], shade_secondary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Shader shade_primary_cache_update_bucket[NUM_SHADING_BUCKETS],
+            shade_secondary_cache_update_bucket[NUM_SHADING_BUCKETS];
         Shader shade_sky, shade_sky_primary;
         Shader intersect_scene_shadow, prepare_indir_args, mix_incremental, postprocess, filter_variance, nlm_filter,
             debug_rt;
         Shader sort_local;
+        Shader bucket_key_primary, bucket_key_secondary, bucket_key_primary_update, bucket_key_secondary_update;
+        Shader bucket_scan, bucket_scatter;
         Shader intersect_scene_rchit, intersect_scene_rmiss, intersect_scene_indirect_rgen,
             intersect_scene_indirect_rgen_primary;
         Shader convolution_Img_9_32, convolution_32_32_Downsample, convolution_32_48_Downsample,
@@ -80,13 +88,16 @@ class Renderer : public RendererBase {
     struct {
         Program prim_rays_gen_simple, prim_rays_gen_adaptive;
         Program intersect_scene_indirect, intersect_scene_primary, intersect_area_lights;
-        Program shade_primary, shade_primary_sky, shade_primary_cache_update, shade_primary_cache_query,
-            shade_primary_cache_query_sky, shade_secondary, shade_secondary_sky, shade_secondary_cache_update,
-            shade_secondary_cache_query, shade_secondary_cache_query_sky;
+        Program shade_primary_bucket[NUM_SHADING_BUCKETS], shade_primary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Program shade_secondary_bucket[NUM_SHADING_BUCKETS], shade_secondary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Program shade_primary_cache_update_bucket[NUM_SHADING_BUCKETS],
+            shade_secondary_cache_update_bucket[NUM_SHADING_BUCKETS];
         Program shade_sky, shade_sky_primary;
         Program intersect_scene_shadow, prepare_indir_args, mix_incremental, postprocess, filter_variance, nlm_filter,
             debug_rt;
         Program sort_local;
+        Program bucket_key_primary, bucket_key_secondary, bucket_key_primary_update, bucket_key_secondary_update;
+        Program bucket_scan, bucket_scatter;
         Program intersect_scene_indirect_rtpipe, intersect_scene_indirect_rtpipe_primary;
         Program convolution_Img_9_32, convolution_32_32_Downsample, convolution_32_48_Downsample,
             convolution_48_64_Downsample, convolution_64_80_Downsample, convolution_64_64, convolution_64_32,
@@ -98,13 +109,16 @@ class Renderer : public RendererBase {
     struct {
         Pipeline prim_rays_gen_simple, prim_rays_gen_adaptive;
         Pipeline intersect_scene_indirect, intersect_scene_primary, intersect_area_lights;
-        Pipeline shade_primary, shade_primary_sky, shade_primary_cache_update, shade_primary_cache_query,
-            shade_primary_cache_query_sky, shade_secondary, shade_secondary_sky, shade_secondary_cache_update,
-            shade_secondary_cache_query, shade_secondary_cache_query_sky;
+        Pipeline shade_primary_bucket[NUM_SHADING_BUCKETS], shade_primary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Pipeline shade_secondary_bucket[NUM_SHADING_BUCKETS], shade_secondary_cache_query_bucket[NUM_SHADING_BUCKETS];
+        Pipeline shade_primary_cache_update_bucket[NUM_SHADING_BUCKETS],
+            shade_secondary_cache_update_bucket[NUM_SHADING_BUCKETS];
         Pipeline shade_sky, shade_sky_primary;
         Pipeline intersect_scene_shadow, prepare_indir_args, mix_incremental, postprocess, filter_variance, nlm_filter,
             debug_rt;
         Pipeline sort_local;
+        Pipeline bucket_key_primary, bucket_key_secondary, bucket_key_primary_update, bucket_key_secondary_update;
+        Pipeline bucket_scan, bucket_scatter;
         Pipeline intersect_scene_indirect_rtpipe, intersect_scene_indirect_rtpipe_primary;
         Pipeline convolution_Img_9_32, convolution_32_32_Downsample, convolution_32_48_Downsample,
             convolution_48_64_Downsample, convolution_64_80_Downsample, convolution_64_64, convolution_64_32,
@@ -149,6 +163,12 @@ class Renderer : public RendererBase {
 
     Buffer random_seq_buf_, prim_rays_buf_, secondary_rays_buf_, shadow_rays_buf_, prim_hits_buf_, ray_hashes_bufs_[2];
     Buffer counters_buf_, indir_args_buf_[2];
+    // bucket partition (per-material-type shade permutations): key pass output, permuted slot order,
+    // the histogram/offsets/cursors scratch shared by bucket_key, bucket_scan and bucket_scatter,
+    // and the per-slot mix-chain weight the key computes for the shade variants
+    Buffer bucket_keys_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket_mix_weights_buf_;
+
+    static_assert(NUM_SHADING_BUCKETS <= BUCKET_SCRATCH_BINS, "bucket scratch must cover every shading bucket");
 
     Buffer temp_cache_data_buf_, temp_lock_buf_;
 
@@ -236,17 +256,19 @@ class Renderer : public RendererBase {
                                  const Buffer &rand_seq, uint32_t rand_seed, int iteration, const rect_t &rect,
                                  Span<const ImageAtlas> tex_atlases, const BindlessTexData &bindless_tex,
                                  const Image &out_img, const Buffer &out_rays, const Buffer &out_sh_rays,
-                                 const Buffer &out_sky_rays, const Buffer &inout_counters, const Image &out_base_color,
-                                 const Image &out_depth_normals);
+                                 const Buffer &inout_counters, const Image &out_base_color,
+                                 const Image &out_depth_normals, const Buffer &bucket_perm,
+                                 const Buffer &bucket_scratch, int bucket_id, bool transition_resources);
     void kernel_ShadeSecondaryHits(CommandBuffer cmd_buf, const pass_settings_t &ps, eSpatialCacheMode cache_usage,
                                    float clamp_direct, const environment_t &env, const Buffer &indir_args,
                                    int indir_args_index, const Buffer &hits, const Buffer &rays,
                                    const scene_data_t &sc_data, const Buffer &rand_seq, uint32_t rand_seed,
                                    int iteration, Span<const ImageAtlas> tex_atlases,
                                    const BindlessTexData &bindless_tex, const Image &out_img, const Buffer &out_rays,
-                                   const Buffer &out_sh_rays, const Buffer &out_sky_rays, const Buffer &sort_perm,
-                                   const Buffer &inout_counters, const Image &out_base_color,
-                                   const Image &out_depth_normals);
+                                   const Buffer &out_sh_rays, const Buffer &sort_perm, const Buffer &inout_counters,
+                                   const Image &out_base_color, const Image &out_depth_normals,
+                                   const Buffer &bucket_perm, const Buffer &bucket_scratch, int bucket_id,
+                                   bool transition_resources);
     void kernel_ShadeSky(CommandBuffer cmd_buf, const pass_settings_t &ps, float limit, const environment_t &env,
                          const Buffer &indir_args, int indir_args_index, const Buffer &hits, const Buffer &rays,
                          const Buffer &ray_indices, const Buffer *sort_perm, const Buffer &counters,
@@ -261,6 +283,16 @@ class Renderer : public RendererBase {
                                   const Buffer &sort_perm, const Buffer &counters, const scene_data_t &sc_data,
                                   int iteration, const Image &out_img);
     void kernel_PrepareIndirArgs(CommandBuffer cmd_buf, const Buffer &inout_counters, const Buffer &out_indir_args);
+    void kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &indir_args, int indir_args_index,
+                          const environment_t &env, const Buffer &counters, int counter_index, const Buffer &hits,
+                          const Buffer &rays, const Buffer *sort_perm, const scene_data_t &sc_data,
+                          const Buffer &rand_seq, uint32_t rand_seed, int iteration, Span<const ImageAtlas> tex_atlases,
+                          const BindlessTexData &bindless_tex, const Buffer &inout_scratch, const Buffer &out_keys,
+                          const Buffer &out_sky_rays, const Buffer &out_mix_weights, bool cache_update);
+    void kernel_BucketScan(CommandBuffer cmd_buf, const Buffer &inout_scratch, const Buffer &out_indir_args);
+    void kernel_BucketScatter(CommandBuffer cmd_buf, const Buffer &indir_args, int indir_args_index,
+                              const Buffer &counters, int counter_index, const Buffer &keys,
+                              const Buffer &inout_scratch, const Buffer &out_perm);
     void kernel_MixIncremental(CommandBuffer cmd_buf, float mix_factor, float half_mix_factor, const rect_t &rect,
                                int iteration, float exposure, const Image &temp_img, const Image &temp_base_color,
                                const Image &temp_depth_normals, const Image &req_samples, const Image &out_full_img,
@@ -470,6 +502,11 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
         Buffer{"Sort Indices #0", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
     ray_hashes_bufs_[1] =
         Buffer{"Sort Indices #1", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
+
+    bucket_keys_buf_ = Buffer{"Bucket Keys", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
+    bucket_perm_buf_ = Buffer{"Bucket Perm", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
+    bucket_mix_weights_buf_ =
+        Buffer{"Bucket Mix Weights", ctx_.get(), eBufType::Storage, uint32_t(sizeof(float) * num_pixels)};
 
     if (use_spatial_cache_) {
         const int cache_w = w / RAD_CACHE_DOWNSAMPLING_FACTOR, cache_h = h / RAD_CACHE_DOWNSAMPLING_FACTOR;
@@ -723,6 +760,9 @@ inline void Ray::NS::Renderer::TransitionSceneResources(CommandBuffer cmd_buf, c
     }
     if (sc_data.materials && sc_data.materials.resource_state != eResState::ShaderResource) {
         res_transitions.emplace_back(&sc_data.materials, eResState::ShaderResource);
+    }
+    if (sc_data.material_buckets && sc_data.material_buckets.resource_state != eResState::ShaderResource) {
+        res_transitions.emplace_back(&sc_data.material_buckets, eResState::ShaderResource);
     }
     if (sc_data.atlas_textures && sc_data.atlas_textures.resource_state != eResState::ShaderResource) {
         res_transitions.emplace_back(&sc_data.atlas_textures, eResState::ShaderResource);

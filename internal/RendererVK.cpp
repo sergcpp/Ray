@@ -20,6 +20,7 @@
 
 #include "../Log.h"
 
+#include "shaders/bucket_common.h"
 #include "shaders/sort_common.h"
 #include "shaders/types.h"
 
@@ -73,6 +74,16 @@ namespace Ray {
 extern const int LUT_DIMS;
 extern const uint32_t *transform_luts[];
 namespace Vk {
+#include "shaders/output/bucket_key_primary.comp.spv.inl"
+#include "shaders/output/bucket_key_primary_bindless.comp.spv.inl"
+#include "shaders/output/bucket_key_primary_update.comp.spv.inl"
+#include "shaders/output/bucket_key_primary_update_bindless.comp.spv.inl"
+#include "shaders/output/bucket_key_secondary.comp.spv.inl"
+#include "shaders/output/bucket_key_secondary_bindless.comp.spv.inl"
+#include "shaders/output/bucket_key_secondary_update.comp.spv.inl"
+#include "shaders/output/bucket_key_secondary_update_bindless.comp.spv.inl"
+#include "shaders/output/bucket_scan.comp.spv.inl"
+#include "shaders/output/bucket_scatter.comp.spv.inl"
 #include "shaders/output/convolution_112_112_coop_16x16x16_CF16.comp.spv.inl"
 #include "shaders/output/convolution_112_112_coop_8x8x16_CF32.comp.spv.inl"
 #include "shaders/output/convolution_112_112_fp16.comp.spv.inl"
@@ -158,26 +169,106 @@ namespace Vk {
 #include "shaders/output/prepare_indir_args.comp.spv.inl"
 #include "shaders/output/primary_ray_gen_adaptive.comp.spv.inl"
 #include "shaders/output/primary_ray_gen_simple.comp.spv.inl"
-#include "shaders/output/shade_primary_atlas.comp.spv.inl"
-#include "shaders/output/shade_primary_atlas_cache_query.comp.spv.inl"
-#include "shaders/output/shade_primary_atlas_cache_query_sky.comp.spv.inl"
-#include "shaders/output/shade_primary_atlas_cache_update.comp.spv.inl"
-#include "shaders/output/shade_primary_atlas_sky.comp.spv.inl"
-#include "shaders/output/shade_primary_bindless.comp.spv.inl"
-#include "shaders/output/shade_primary_bindless_cache_query.comp.spv.inl"
-#include "shaders/output/shade_primary_bindless_cache_query_sky.comp.spv.inl"
-#include "shaders/output/shade_primary_bindless_cache_update.comp.spv.inl"
-#include "shaders/output/shade_primary_bindless_sky.comp.spv.inl"
-#include "shaders/output/shade_secondary_atlas.comp.spv.inl"
-#include "shaders/output/shade_secondary_atlas_cache_query.comp.spv.inl"
-#include "shaders/output/shade_secondary_atlas_cache_query_sky.comp.spv.inl"
-#include "shaders/output/shade_secondary_atlas_cache_update.comp.spv.inl"
-#include "shaders/output/shade_secondary_atlas_sky.comp.spv.inl"
-#include "shaders/output/shade_secondary_bindless.comp.spv.inl"
-#include "shaders/output/shade_secondary_bindless_cache_query.comp.spv.inl"
-#include "shaders/output/shade_secondary_bindless_cache_query_sky.comp.spv.inl"
-#include "shaders/output/shade_secondary_bindless_cache_update.comp.spv.inl"
-#include "shaders/output/shade_secondary_bindless_sky.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_atlas_cache_update_bucket9.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket0.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket1.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket10.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket2.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket3.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket5.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket6.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket8.comp.spv.inl"
+#include "shaders/output/shade_primary_bindless_cache_update_bucket9.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_query_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_atlas_cache_update_bucket9.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_query_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket0.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket1.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket10.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket2.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket3.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket5.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket6.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket8.comp.spv.inl"
+#include "shaders/output/shade_secondary_bindless_cache_update_bucket9.comp.spv.inl"
 #include "shaders/output/shade_sky.comp.spv.inl"
 #include "shaders/output/shade_sky_primary.comp.spv.inl"
 #include "shaders/output/sort_local.comp.spv.inl"
@@ -291,6 +382,8 @@ Ray::Vk::Renderer::Renderer(const settings_t &s, ILog *log,
     random_seq_buf_ = Buffer{"Random Seq", ctx_.get(), eBufType::Storage,
                              uint32_t(RAND_DIMS_COUNT * 2 * RAND_SAMPLES_COUNT * sizeof(uint32_t))};
     counters_buf_ = Buffer{"Counters", ctx_.get(), eBufType::Storage, sizeof(uint32_t) * 32};
+    bucket_scratch_buf_ =
+        Buffer{"Bucket Scratch", ctx_.get(), eBufType::Storage, sizeof(uint32_t) * BUCKET_SCRATCH_SIZE};
     indir_args_buf_[0] =
         Buffer{"Indir Args (1/2)", ctx_.get(), eBufType::Indirect, 32 * sizeof(DispatchIndirectCommand)};
     indir_args_buf_[1] =
@@ -301,6 +394,9 @@ Ray::Vk::Renderer::Renderer(const settings_t &s, ILog *log,
 
         const uint32_t zeros[32] = {};
         counters_buf_.UpdateImmediate(0, 32 * sizeof(uint32_t), zeros, cmd_buf);
+
+        const uint32_t bucket_zeros[BUCKET_SCRATCH_SIZE] = {};
+        bucket_scratch_buf_.UpdateImmediate(0, sizeof(bucket_zeros), bucket_zeros, cmd_buf);
 
         Buffer temp_upload_buf{"Temp upload buf", ctx_.get(), eBufType::Upload, random_seq_buf_.size()};
         { // update stage buffer
@@ -526,6 +622,7 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
                                   s.tri_indices_.gpu_buf(),
                                   s.tri_materials_.gpu_buf(),
                                   s.materials_.gpu_buf(),
+                                  s.material_buckets_buf_,
                                   s.tex_atlases_,
                                   s.atlas_textures_.gpu_buf(),
                                   s.lights_,
@@ -608,12 +705,34 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
 
     timestamps_[ctx_->backend_frame].primary_shade[0] = ctx_->WriteTimestamp(cmd_buf, true);
 
-    { // shade primary hits
+    { // bucket partition (primary): the key pass also owns the deferred-sky list here
+        DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition (Primary)");
+        kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_, prim_rays_buf_,
+                         nullptr, sc_data, random_seq_buf_, rand_seed, region.iteration, s.tex_atlases_,
+                         s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
+                         bucket_mix_weights_buf_, false);
+        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
+        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_scratch_buf_,
+                             bucket_perm_buf_);
+    }
+
+    { // shade primary hits: one indirect dispatch per bucket range (args at indir slots
+      // 7..7+NUM_SHADING_BUCKETS-1)
         DebugMarker _(ctx_.get(), cmd_buf, "ShadePrimaryHits");
-        kernel_ShadePrimaryHits(cmd_buf, cam.pass_settings, cache_mode, s.env_, indir_args_buf_[0], 0, prim_hits_buf_,
-                                prim_rays_buf_, sc_data, random_seq_buf_, rand_seed, region.iteration, rect,
-                                s.tex_atlases_, s.bindless_tex_data_, temp_buf0_, secondary_rays_buf_, shadow_rays_buf_,
-                                ray_hashes_bufs_[0], counters_buf_, temp_buf1_, temp_depth_normals_buf_);
+        bool first_bucket_dispatch = true;
+        for (int bucket = 0; bucket < NUM_SHADING_BUCKETS; ++bucket) {
+            // deferred-sky lanes are shaded by shade_sky (the key pass builds the list), void
+            // lanes contribute zero and Mix roots were resolved by the key - all skip the dispatch
+            if (bucket == BUCKET_SKY_DEFERRED || bucket == BUCKET_VOID || bucket == BUCKET_MIX) {
+                continue;
+            }
+            kernel_ShadePrimaryHits(
+                cmd_buf, cam.pass_settings, cache_mode, s.env_, indir_args_buf_[0], 7 + bucket, prim_hits_buf_,
+                prim_rays_buf_, sc_data, random_seq_buf_, rand_seed, region.iteration, rect, s.tex_atlases_,
+                s.bindless_tex_data_, temp_buf0_, secondary_rays_buf_, shadow_rays_buf_, counters_buf_, temp_buf1_,
+                temp_depth_normals_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket, first_bucket_dispatch);
+            first_bucket_dispatch = false;
+        }
     }
 
     { // prepare indirect args
@@ -648,8 +767,6 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
     for (int bounce = 1; bounce <= cam.pass_settings.max_total_depth; ++bounce) {
         timestamps_[ctx_->backend_frame].secondary_sort.push_back(ctx_->WriteTimestamp(cmd_buf, true));
 
-        DebugMarker _(ctx_.get(), cmd_buf, "Sort Rays");
-
         const int perm_index =
             RadixSort(cmd_buf, indir_args_buf_[0], ray_hashes_bufs_, secondary_rays_buf_, root_min, cell_size);
         Buffer &sort_perm = ray_hashes_bufs_[perm_index];
@@ -680,18 +797,40 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
                                        sort_perm, prim_hits_buf_);
         }
 
+        { // bucket partition (secondary)
+            DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition");
+            kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_,
+                             secondary_rays_buf_, &sort_perm, sc_data, random_seq_buf_, rand_seed, region.iteration,
+                             s.tex_atlases_, s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, sky_rays_buf,
+                             bucket_mix_weights_buf_, false);
+            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
+            kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_,
+                                 bucket_scratch_buf_, bucket_perm_buf_);
+        }
+
         timestamps_[ctx_->backend_frame].secondary_trace.push_back(ctx_->WriteTimestamp(cmd_buf, false));
 
         timestamps_[ctx_->backend_frame].secondary_shade.push_back(ctx_->WriteTimestamp(cmd_buf, true));
 
         const float clamp_val = (bounce == 1) ? cam.pass_settings.clamp_direct : cam.pass_settings.clamp_indirect;
-        { // shade secondary hits
+        { // shade secondary hits: one indirect dispatch per bucket range (scan writes the args at indir slots
+          // 7..7+NUM_SHADING_BUCKETS-1)
             DebugMarker _(ctx_.get(), cmd_buf, "ShadeSecondaryHits");
-            kernel_ShadeSecondaryHits(cmd_buf, cam.pass_settings, cache_mode, clamp_val, s.env_, indir_args_buf_[0], 0,
-                                      prim_hits_buf_, secondary_rays_buf_, sc_data, random_seq_buf_, rand_seed,
-                                      region.iteration, s.tex_atlases_, s.bindless_tex_data_, temp_buf0_,
-                                      prim_rays_buf_, shadow_rays_buf_, sky_rays_buf, sort_perm, counters_buf_,
-                                      temp_buf1_, temp_depth_normals_buf_);
+            bool first_bucket_dispatch = true;
+            for (int bucket = 0; bucket < NUM_SHADING_BUCKETS; ++bucket) {
+                // deferred-sky lanes are shaded by shade_sky (the key pass builds the list), void
+                // lanes contribute zero and Mix roots were resolved by the key - all skip the dispatch
+                if (bucket == BUCKET_SKY_DEFERRED || bucket == BUCKET_VOID || bucket == BUCKET_MIX) {
+                    continue;
+                }
+                kernel_ShadeSecondaryHits(cmd_buf, cam.pass_settings, cache_mode, clamp_val, s.env_, indir_args_buf_[0],
+                                          7 + bucket, prim_hits_buf_, secondary_rays_buf_, sc_data, random_seq_buf_,
+                                          rand_seed, region.iteration, s.tex_atlases_, s.bindless_tex_data_, temp_buf0_,
+                                          prim_rays_buf_, shadow_rays_buf_, sort_perm, counters_buf_, temp_buf1_,
+                                          temp_depth_normals_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket,
+                                          first_bucket_dispatch);
+                first_bucket_dispatch = false;
+            }
         }
 
         { // prepare indirect args
@@ -793,6 +932,106 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
         ctx_->backend_frame = (ctx_->backend_frame + 1) % MaxFramesInFlight;
     }
 #endif
+
+    if (getenv("RAY_BUCKET_VERIFY")) { // debug-only partition check (VK); costs a queue wait per frame
+        ctx_->api().vkQueueWaitIdle(ctx_->graphics_queue());
+
+        CommandBuffer vcmd = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
+        const int N = w_ * h_;
+        Buffer vbuf{"Bucket Verify Buf", ctx_.get(), eBufType::Readback,
+                    uint32_t(BUCKET_SCRATCH_SIZE + 32 + 2 * N + 5 * N) * uint32_t(sizeof(uint32_t))};
+
+        const TransitionInfo vt[] = {
+            {&bucket_scratch_buf_, eResState::CopySrc}, {&counters_buf_, eResState::CopySrc},
+            {&bucket_keys_buf_, eResState::CopySrc},    {&bucket_perm_buf_, eResState::CopySrc},
+            {&prim_hits_buf_, eResState::CopySrc},      {&vbuf, eResState::CopyDst}};
+        TransitionResourceStates(vcmd, AllStages, AllStages, vt);
+
+        CopyBufferToBuffer(bucket_scratch_buf_, 0, vbuf, 0, uint32_t(BUCKET_SCRATCH_SIZE * sizeof(uint32_t)), vcmd);
+        CopyBufferToBuffer(counters_buf_, 0, vbuf, uint32_t(BUCKET_SCRATCH_SIZE * sizeof(uint32_t)),
+                           uint32_t(32 * sizeof(uint32_t)), vcmd);
+        CopyBufferToBuffer(bucket_keys_buf_, 0, vbuf, uint32_t((BUCKET_SCRATCH_SIZE + 32) * sizeof(uint32_t)),
+                           uint32_t(N * sizeof(uint32_t)), vcmd);
+        CopyBufferToBuffer(bucket_perm_buf_, 0, vbuf, uint32_t((BUCKET_SCRATCH_SIZE + 32 + N) * sizeof(uint32_t)),
+                           uint32_t(N * sizeof(uint32_t)), vcmd);
+        CopyBufferToBuffer(prim_hits_buf_, 0, vbuf, uint32_t((BUCKET_SCRATCH_SIZE + 32 + 2 * N) * sizeof(uint32_t)),
+                           uint32_t(N * sizeof(Ref::hit_data_t)), vcmd);
+
+        InsertReadbackMemoryBarrier(ctx_->api(), vcmd);
+        EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), vcmd, ctx_->temp_command_pool());
+
+        const uint32_t *v = (const uint32_t *)vbuf.Map(false);
+        const uint32_t *vs = v, *vc = vs + BUCKET_SCRATCH_SIZE, *vk = vc + 32, *vp = vk + N;
+        const Ref::hit_data_t *vh = (const Ref::hit_data_t *)(vp + N);
+        const uint32_t total = vs[BUCKET_SCRATCH_OFFSETS_OFF + NUM_SHADING_BUCKETS];
+
+        bool ok = total <= uint32_t(N);
+        uint32_t hist[NUM_SHADING_BUCKETS] = {};
+        std::vector<uint8_t> seen(total, 0);
+        for (uint32_t i = 0; ok && i < total; ++i) {
+            const uint32_t s = vp[i];
+            if (s >= total || seen[s]) {
+                ok = false;
+                break;
+            }
+            seen[s] = 1;
+        }
+        for (int b = 0; ok && b < NUM_SHADING_BUCKETS; ++b) {
+            const uint32_t off = vs[BUCKET_SCRATCH_OFFSETS_OFF + b], end = vs[BUCKET_SCRATCH_OFFSETS_OFF + b + 1];
+            hist[b] = end - off;
+            uint32_t bad_shape = 0;
+            for (uint32_t i = off; ok && i < end; ++i) {
+                if (int(vk[vp[i]] >> BUCKET_KEY_SHIFT) != b) {
+                    ok = false;
+                    break;
+                }
+                if (b < BUCKET_SKY_DEFERRED) {
+                    const Ref::hit_data_t &h = vh[vp[i]];
+                    if (h.v < 0.0f || h.obj_index < 0) {
+                        ++bad_shape;
+                    }
+                }
+            }
+            if (bad_shape) {
+                printf("BUCKET %u: %u lanes with miss/area-light hit shape!\n", unsigned(b), bad_shape);
+            }
+        }
+        // the chain-aware key resolves every Mix root, so bucket 4 must stay empty
+        if (ok && hist[BUCKET_MIX] != 0) {
+            printf("BUCKET 4 (Mix): %u unresolved Mix roots!\n", hist[BUCKET_MIX]);
+            ok = false;
+        }
+        printf("BUCKET VERIFY: total=%u hist=[", total);
+        for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+            printf("%u%s", hist[b], b + 1 < NUM_SHADING_BUCKETS ? "," : "");
+        }
+        printf("] %s\n", ok ? "OK" : "FAIL");
+        printf("  counters[0]=%u [1]=%u\n", vc[0], vc[1]);
+        printf("  scratch[0..15]=counts ");
+        for (int b = 0; b < 16; ++b) {
+            printf("%u ", vs[b]);
+        }
+        printf("\n  scratch[16..27]=offsets ");
+        for (int b = 0; b < 12; ++b) {
+            printf("%u ", vs[16 + b]);
+        }
+        printf("\n  scratch[33..48]=cursors ");
+        for (int b = 0; b < 16; ++b) {
+            printf("%u ", vs[33 + b]);
+        }
+        printf("\n  perm[0..7]=");
+        for (int b = 0; b < 8; ++b) {
+            printf("%u ", vp[b]);
+        }
+        printf(" keys[perm]=");
+        for (int b = 0; b < 8; ++b) {
+            printf("%x ", vk[vp[b]]);
+        }
+        printf("\n");
+        fflush(stdout);
+        vbuf.Unmap();
+    }
+
     frame_dirty_ = base_color_dirty_ = depth_normals_dirty_ = true;
 }
 
@@ -1301,6 +1540,7 @@ void Ray::Vk::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
                                   s.tri_indices_.gpu_buf(),
                                   s.tri_materials_.gpu_buf(),
                                   s.materials_.gpu_buf(),
+                                  s.material_buckets_buf_,
                                   s.tex_atlases_,
                                   s.atlas_textures_.gpu_buf(),
                                   s.lights_,
@@ -1418,13 +1658,36 @@ void Ray::Vk::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
         }
     }
 
-    { // shade primary hits
+    { // bucket partition (primary, cache-Update): this key variant is compiled SKY_LIST=0 (the
+      // Update pass never defers sky, a miss keys as simple sky), so the sky-ray binding is inert
+        DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition (Primary)");
+        kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_, prim_rays_buf_,
+                         nullptr, sc_data, random_seq_buf_, rand_seed, region.cache_iteration, s.tex_atlases_,
+                         s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
+                         bucket_mix_weights_buf_, true);
+        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
+        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_scratch_buf_,
+                             bucket_perm_buf_);
+    }
+
+    { // shade primary hits: one indirect dispatch per bucket range. The Update deposit kernel inserts a
+      // cache sample for every surface hit, so the void bucket must still shade (it stores black)
         DebugMarker _(ctx_.get(), cmd_buf, "ShadePrimaryHits");
-        kernel_ShadePrimaryHits(cmd_buf, cam.pass_settings, eSpatialCacheMode::Update, s.env_, indir_args_buf_[0], 0,
-                                prim_hits_buf_, prim_rays_buf_, sc_data, random_seq_buf_, rand_seed,
-                                region.cache_iteration, rect, s.tex_atlases_, s.bindless_tex_data_, temp_buf0_,
-                                secondary_rays_buf_, shadow_rays_buf_, {}, counters_buf_, temp_buf1_,
-                                temp_depth_normals_buf_);
+        bool first_bucket_dispatch = true;
+        for (int bucket = 0; bucket < NUM_SHADING_BUCKETS; ++bucket) {
+            // deferred-sky lanes never appear here (the key keys sky as simple sky), and Mix roots
+            // were resolved by the key
+            if (bucket == BUCKET_SKY_DEFERRED || bucket == BUCKET_MIX) {
+                continue;
+            }
+            kernel_ShadePrimaryHits(cmd_buf, cam.pass_settings, eSpatialCacheMode::Update, s.env_, indir_args_buf_[0],
+                                    7 + bucket, prim_hits_buf_, prim_rays_buf_, sc_data, random_seq_buf_, rand_seed,
+                                    region.cache_iteration, rect, s.tex_atlases_, s.bindless_tex_data_, temp_buf0_,
+                                    secondary_rays_buf_, shadow_rays_buf_, counters_buf_, temp_buf1_,
+                                    temp_depth_normals_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket,
+                                    first_bucket_dispatch);
+            first_bucket_dispatch = false;
+        }
     }
 
     { // prepare indirect args
@@ -1452,8 +1715,6 @@ void Ray::Vk::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
     }
 
     for (int bounce = 1; bounce <= cam.pass_settings.max_total_depth; ++bounce) {
-        DebugMarker _(ctx_.get(), cmd_buf, "Sort Rays");
-
         const int perm_index =
             RadixSort(cmd_buf, indir_args_buf_[1], ray_hashes_bufs_, secondary_rays_buf_, root_min, cell_size);
         Buffer &sort_perm = ray_hashes_bufs_[perm_index];
@@ -1479,14 +1740,33 @@ void Ray::Vk::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContext
                                        sort_perm, prim_hits_buf_);
         }
 
-        { // shade secondary hits
+        { // bucket partition (secondary, cache-Update): sky-ray binding inert (SKY_LIST=0)
+            DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition");
+            kernel_BucketKey(cmd_buf, indir_args_buf_[1], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_,
+                             secondary_rays_buf_, &sort_perm, sc_data, random_seq_buf_, rand_seed,
+                             region.cache_iteration, s.tex_atlases_, s.bindless_tex_data_, bucket_scratch_buf_,
+                             bucket_keys_buf_, ray_hashes_bufs_[1 - perm_index], bucket_mix_weights_buf_, true);
+            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[1]);
+            kernel_BucketScatter(cmd_buf, indir_args_buf_[1], 6, counters_buf_, 1, bucket_keys_buf_,
+                                 bucket_scratch_buf_, bucket_perm_buf_);
+        }
+
+        { // shade secondary hits: one indirect dispatch per bucket range
             DebugMarker _(ctx_.get(), cmd_buf, "ShadeSecondaryHits");
             const float clamp_val = (bounce == 1) ? cam.pass_settings.clamp_direct : cam.pass_settings.clamp_indirect;
-            kernel_ShadeSecondaryHits(cmd_buf, cam.pass_settings, eSpatialCacheMode::Update, clamp_val, s.env_,
-                                      indir_args_buf_[1], 0, prim_hits_buf_, secondary_rays_buf_, sc_data,
-                                      random_seq_buf_, rand_seed, region.cache_iteration, s.tex_atlases_,
-                                      s.bindless_tex_data_, temp_buf0_, prim_rays_buf_, shadow_rays_buf_, {}, sort_perm,
-                                      counters_buf_, temp_buf1_, temp_depth_normals_buf_);
+            bool first_bucket_dispatch = true;
+            for (int bucket = 0; bucket < NUM_SHADING_BUCKETS; ++bucket) {
+                if (bucket == BUCKET_SKY_DEFERRED || bucket == BUCKET_MIX) {
+                    continue;
+                }
+                kernel_ShadeSecondaryHits(cmd_buf, cam.pass_settings, eSpatialCacheMode::Update, clamp_val, s.env_,
+                                          indir_args_buf_[1], 7 + bucket, prim_hits_buf_, secondary_rays_buf_, sc_data,
+                                          random_seq_buf_, rand_seed, region.cache_iteration, s.tex_atlases_,
+                                          s.bindless_tex_data_, temp_buf0_, prim_rays_buf_, shadow_rays_buf_, sort_perm,
+                                          counters_buf_, temp_buf1_, temp_depth_normals_buf_, bucket_perm_buf_,
+                                          bucket_scratch_buf_, bucket, first_bucket_dispatch);
+                first_bucket_dispatch = false;
+            }
         }
 
         { // prepare indirect args
@@ -2052,46 +2332,6 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
          internal_shaders_output_primary_ray_gen_adaptive_comp_spv, eShaderType::Comp, false},
         {sh_.intersect_area_lights, "Intersect Area Lights", internal_shaders_output_intersect_area_lights_comp_spv,
          eShaderType::Comp, false},
-        {sh_.shade_primary, "Shade (Primary)",
-         PickShader(internal_shaders_output_shade_primary_bindless_comp_spv,
-                    internal_shaders_output_shade_primary_atlas_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_primary_sky, "Shade (Primary) (Sky)",
-         PickShader(internal_shaders_output_shade_primary_bindless_sky_comp_spv,
-                    internal_shaders_output_shade_primary_atlas_sky_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_primary_cache_update, "Shade (Primary) (Cache Update)",
-         PickShader(internal_shaders_output_shade_primary_bindless_cache_update_comp_spv,
-                    internal_shaders_output_shade_primary_atlas_cache_update_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_primary_cache_query, "Shade (Primary) (Cache Query)",
-         PickShader(internal_shaders_output_shade_primary_bindless_cache_query_comp_spv,
-                    internal_shaders_output_shade_primary_atlas_cache_query_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_primary_cache_query_sky, "Shade (Primary) (Cache Query) (Sky)",
-         PickShader(internal_shaders_output_shade_primary_bindless_cache_query_sky_comp_spv,
-                    internal_shaders_output_shade_primary_atlas_cache_query_sky_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_secondary, "Shade (Secondary)",
-         PickShader(internal_shaders_output_shade_secondary_bindless_comp_spv,
-                    internal_shaders_output_shade_secondary_atlas_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_secondary_sky, "Shade (Secondary) (Sky)",
-         PickShader(internal_shaders_output_shade_secondary_bindless_sky_comp_spv,
-                    internal_shaders_output_shade_secondary_atlas_sky_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_secondary_cache_update, "Shade (Secondary) (Cache Update)",
-         PickShader(internal_shaders_output_shade_secondary_bindless_cache_update_comp_spv,
-                    internal_shaders_output_shade_secondary_atlas_cache_update_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_secondary_cache_query, "Shade (Secondary) (Cache Query)",
-         PickShader(internal_shaders_output_shade_secondary_bindless_cache_query_comp_spv,
-                    internal_shaders_output_shade_secondary_atlas_cache_query_comp_spv),
-         eShaderType::Comp, false},
-        {sh_.shade_secondary_cache_query_sky, "Shade (Secondary) (Cache Query) (Sky)",
-         PickShader(internal_shaders_output_shade_secondary_bindless_cache_query_sky_comp_spv,
-                    internal_shaders_output_shade_secondary_atlas_cache_query_sky_comp_spv),
-         eShaderType::Comp, false},
         {sh_.shade_sky, "Shade Sky", internal_shaders_output_shade_sky_comp_spv, eShaderType::Comp, false},
         {sh_.shade_sky_primary, "Shade Sky (Primary)", internal_shaders_output_shade_sky_primary_comp_spv,
          eShaderType::Comp, false},
@@ -2104,8 +2344,242 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
          false},
         {sh_.nlm_filter, "NLM Filter", internal_shaders_output_nlm_filter_comp_spv, eShaderType::Comp, false},
         {sh_.sort_local, "Sort Local", internal_shaders_output_sort_local_comp_spv, eShaderType::Comp, false},
+        {sh_.bucket_key_primary, "Bucket Key (Primary)",
+         PickShader(internal_shaders_output_bucket_key_primary_bindless_comp_spv,
+                    internal_shaders_output_bucket_key_primary_comp_spv),
+         eShaderType::Comp, false},
+        {sh_.bucket_key_secondary, "Bucket Key (Secondary)",
+         PickShader(internal_shaders_output_bucket_key_secondary_bindless_comp_spv,
+                    internal_shaders_output_bucket_key_secondary_comp_spv),
+         eShaderType::Comp, false},
+        {sh_.bucket_scan, "Bucket Scan", internal_shaders_output_bucket_scan_comp_spv, eShaderType::Comp, false},
+        {sh_.bucket_scatter, "Bucket Scatter", internal_shaders_output_bucket_scatter_comp_spv, eShaderType::Comp,
+         false},
         {sh_.spatial_cache_resolve, "Spatial Cache Resolve", internal_shaders_output_spatial_cache_resolve_comp_spv,
          eShaderType::Comp, false}};
+
+    // -DBUCKET permutations for the material buckets: blob tables indexed by bucket id (== eShadingNode id)
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_plain[NUM_SHADING_BUCKETS] = {
+        {internal_shaders_output_shade_secondary_bindless_bucket0_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket0_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_bucket1_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket1_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_bucket2_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket2_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_bucket3_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket3_comp_spv},
+        // bucket 4 (Mix) has no variant: the chain-aware key resolves Mix roots to their leaf bucket
+        {},
+        {internal_shaders_output_shade_secondary_bindless_bucket5_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket5_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_bucket6_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket6_comp_spv},
+        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_secondary_bindless_bucket8_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket8_comp_spv},
+        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_secondary_bindless_bucket10_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_bucket10_comp_spv}};
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_query[NUM_SHADING_BUCKETS] = {
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket0_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket0_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket1_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket1_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket2_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket2_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket3_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket3_comp_spv},
+        {}, // bucket 4 (Mix): resolved by the key, no variant
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket5_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket5_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket6_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket6_comp_spv},
+        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket8_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket8_comp_spv},
+        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_secondary_bindless_cache_query_bucket10_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_query_bucket10_comp_spv}};
+    static const std::string_view bucket_names_plain[NUM_SHADING_BUCKETS] = {
+        "Shade (Secondary) (Bucket Diffuse)",    "Shade (Secondary) (Bucket Glossy)",
+        "Shade (Secondary) (Bucket Refractive)", "Shade (Secondary) (Bucket Emissive)",
+        "Shade (Secondary) (Bucket Mix)",        "Shade (Secondary) (Bucket Transparent)",
+        "Shade (Secondary) (Bucket Principled)", "",
+        "Shade (Secondary) (Bucket Area Light)", "",
+        "Shade (Secondary) (Bucket Sky Simple)"};
+    static const std::string_view bucket_names_query[NUM_SHADING_BUCKETS] = {
+        "Shade (Secondary) (Cache Query) (Bucket Diffuse)",    "Shade (Secondary) (Cache Query) (Bucket Glossy)",
+        "Shade (Secondary) (Cache Query) (Bucket Refractive)", "Shade (Secondary) (Cache Query) (Bucket Emissive)",
+        "Shade (Secondary) (Cache Query) (Bucket Mix)",        "Shade (Secondary) (Cache Query) (Bucket Transparent)",
+        "Shade (Secondary) (Cache Query) (Bucket Principled)", "",
+        "Shade (Secondary) (Cache Query) (Bucket Area Light)", "",
+        "Shade (Secondary) (Cache Query) (Bucket Sky Simple)"};
+    // the same permutations for the primary pass
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_plain_primary[NUM_SHADING_BUCKETS] = {
+        {internal_shaders_output_shade_primary_bindless_bucket0_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket0_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_bucket1_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket1_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_bucket2_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket2_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_bucket3_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket3_comp_spv},
+        {}, // bucket 4 (Mix): resolved by the key, no variant
+        {internal_shaders_output_shade_primary_bindless_bucket5_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket5_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_bucket6_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket6_comp_spv},
+        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_primary_bindless_bucket8_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket8_comp_spv},
+        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_primary_bindless_bucket10_comp_spv,
+         internal_shaders_output_shade_primary_atlas_bucket10_comp_spv}};
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_query_primary[NUM_SHADING_BUCKETS] = {
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket0_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket0_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket1_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket1_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket2_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket2_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket3_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket3_comp_spv},
+        {}, // bucket 4 (Mix): resolved by the key, no variant
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket5_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket5_comp_spv},
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket6_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket6_comp_spv},
+        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket8_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket8_comp_spv},
+        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket10_comp_spv,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket10_comp_spv}};
+    static const std::string_view bucket_names_plain_primary[NUM_SHADING_BUCKETS] = {
+        "Shade (Primary) (Bucket Diffuse)",    "Shade (Primary) (Bucket Glossy)",
+        "Shade (Primary) (Bucket Refractive)", "Shade (Primary) (Bucket Emissive)",
+        "Shade (Primary) (Bucket Mix)",        "Shade (Primary) (Bucket Transparent)",
+        "Shade (Primary) (Bucket Principled)", "",
+        "Shade (Primary) (Bucket Area Light)", "",
+        "Shade (Primary) (Bucket Sky Simple)"};
+    static const std::string_view bucket_names_query_primary[NUM_SHADING_BUCKETS] = {
+        "Shade (Primary) (Cache Query) (Bucket Diffuse)",    "Shade (Primary) (Cache Query) (Bucket Glossy)",
+        "Shade (Primary) (Cache Query) (Bucket Refractive)", "Shade (Primary) (Cache Query) (Bucket Emissive)",
+        "Shade (Primary) (Cache Query) (Bucket Mix)",        "Shade (Primary) (Cache Query) (Bucket Transparent)",
+        "Shade (Primary) (Cache Query) (Bucket Principled)", "",
+        "Shade (Primary) (Cache Query) (Bucket Area Light)", "",
+        "Shade (Primary) (Cache Query) (Bucket Sky Simple)"};
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_update[NUM_SHADING_BUCKETS] = {
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket0_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket0_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket1_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket1_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket2_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket2_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket3_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket3_comp_spv},
+        {}, // bucket 4 (Mix): resolved by the key, no variant
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket5_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket5_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket6_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket6_comp_spv},
+        {}, // bucket 7 (deferred sky): the cache-Update key never defers sky
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket8_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket8_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket9_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket9_comp_spv},
+        {internal_shaders_output_shade_secondary_bindless_cache_update_bucket10_comp_spv,
+         internal_shaders_output_shade_secondary_atlas_cache_update_bucket10_comp_spv},
+    };
+    static const std::string_view bucket_names_update[NUM_SHADING_BUCKETS] = {
+        "Shade (Secondary) (Cache Update) (Bucket Diffuse)",
+        "Shade (Secondary) (Cache Update) (Bucket Glossy)",
+        "Shade (Secondary) (Cache Update) (Bucket Refractive)",
+        "Shade (Secondary) (Cache Update) (Bucket Emissive)",
+        "",
+        "Shade (Secondary) (Cache Update) (Bucket Transparent)",
+        "Shade (Secondary) (Cache Update) (Bucket Principled)",
+        "",
+        "Shade (Secondary) (Cache Update) (Bucket Area Light)",
+        "Shade (Secondary) (Cache Update) (Bucket Void)",
+        "Shade (Secondary) (Cache Update) (Bucket Sky Simple)",
+    };
+    static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_update_primary[NUM_SHADING_BUCKETS] =
+        {
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket0_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket0_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket1_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket1_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket2_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket2_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket3_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket3_comp_spv},
+            {}, // bucket 4 (Mix): resolved by the key, no variant
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket5_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket5_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket6_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket6_comp_spv},
+            {}, // bucket 7 (deferred sky): the cache-Update key never defers sky
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket8_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket8_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket9_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket9_comp_spv},
+            {internal_shaders_output_shade_primary_bindless_cache_update_bucket10_comp_spv,
+             internal_shaders_output_shade_primary_atlas_cache_update_bucket10_comp_spv},
+        };
+    static const std::string_view bucket_names_update_primary[NUM_SHADING_BUCKETS] = {
+        "Shade (Primary) (Cache Update) (Bucket Diffuse)",
+        "Shade (Primary) (Cache Update) (Bucket Glossy)",
+        "Shade (Primary) (Cache Update) (Bucket Refractive)",
+        "Shade (Primary) (Cache Update) (Bucket Emissive)",
+        "",
+        "Shade (Primary) (Cache Update) (Bucket Transparent)",
+        "Shade (Primary) (Cache Update) (Bucket Principled)",
+        "",
+        "Shade (Primary) (Cache Update) (Bucket Area Light)",
+        "Shade (Primary) (Cache Update) (Bucket Void)",
+        "Shade (Primary) (Cache Update) (Bucket Sky Simple)",
+    };
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED) {
+            continue;
+        }
+        shaders_to_init.emplace_back(sh_.shade_secondary_cache_update_bucket[b], bucket_names_update[b],
+                                     PickShader(bucket_blobs_update[b].first, bucket_blobs_update[b].second),
+                                     eShaderType::Comp, false);
+        shaders_to_init.emplace_back(
+            sh_.shade_primary_cache_update_bucket[b], bucket_names_update_primary[b],
+            PickShader(bucket_blobs_update_primary[b].first, bucket_blobs_update_primary[b].second), eShaderType::Comp,
+            false);
+    }
+    shaders_to_init.emplace_back(sh_.bucket_key_primary_update, "Bucket Key (Primary) (Cache Update)",
+                                 PickShader(internal_shaders_output_bucket_key_primary_update_bindless_comp_spv,
+                                            internal_shaders_output_bucket_key_primary_update_comp_spv),
+                                 eShaderType::Comp, false);
+    shaders_to_init.emplace_back(sh_.bucket_key_secondary_update, "Bucket Key (Secondary) (Cache Update)",
+                                 PickShader(internal_shaders_output_bucket_key_secondary_update_bindless_comp_spv,
+                                            internal_shaders_output_bucket_key_secondary_update_comp_spv),
+                                 eShaderType::Comp, false);
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED || b == BUCKET_VOID) {
+            continue;
+        }
+        shaders_to_init.emplace_back(sh_.shade_secondary_bucket[b], bucket_names_plain[b],
+                                     PickShader(bucket_blobs_plain[b].first, bucket_blobs_plain[b].second),
+                                     eShaderType::Comp, false);
+        shaders_to_init.emplace_back(sh_.shade_secondary_cache_query_bucket[b], bucket_names_query[b],
+                                     PickShader(bucket_blobs_query[b].first, bucket_blobs_query[b].second),
+                                     eShaderType::Comp, false);
+        shaders_to_init.emplace_back(
+            sh_.shade_primary_bucket[b], bucket_names_plain_primary[b],
+            PickShader(bucket_blobs_plain_primary[b].first, bucket_blobs_plain_primary[b].second), eShaderType::Comp,
+            false);
+        shaders_to_init.emplace_back(
+            sh_.shade_primary_cache_query_bucket[b], bucket_names_query_primary[b],
+            PickShader(bucket_blobs_query_primary[b].first, bucket_blobs_query_primary[b].second), eShaderType::Comp,
+            false);
+    }
+
     if (use_hwrt_) {
         shaders_to_init.emplace_back(
             sh_.intersect_scene_primary, "Intersect Scene (Primary) (HWRT)",
@@ -2181,22 +2655,28 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
     prog_.intersect_scene_indirect =
         Program{"Intersect Scene (Secondary)", ctx_.get(), &sh_.intersect_scene_indirect, log};
     prog_.intersect_area_lights = Program{"Intersect Area Lights", ctx_.get(), &sh_.intersect_area_lights, log};
-    prog_.shade_primary = Program{"Shade (Primary)", ctx_.get(), &sh_.shade_primary, log};
-    prog_.shade_primary_sky = Program{"Shade (Primary) (Sky)", ctx_.get(), &sh_.shade_primary_sky, log};
-    prog_.shade_primary_cache_update =
-        Program{"Shade (Primary) (Cache Update)", ctx_.get(), &sh_.shade_primary_cache_update, log};
-    prog_.shade_primary_cache_query =
-        Program{"Shade (Primary) (Cache Query)", ctx_.get(), &sh_.shade_primary_cache_query, log};
-    prog_.shade_primary_cache_query_sky =
-        Program{"Shade (Primary) (Cache Query) (Sky)", ctx_.get(), &sh_.shade_primary_cache_query_sky, log};
-    prog_.shade_secondary = Program{"Shade (Secondary)", ctx_.get(), &sh_.shade_secondary, log};
-    prog_.shade_secondary_sky = Program{"Shade (Secondary) (Sky)", ctx_.get(), &sh_.shade_secondary_sky, log};
-    prog_.shade_secondary_cache_update =
-        Program{"Shade (Secondary) (Cache Update)", ctx_.get(), &sh_.shade_secondary_cache_update, log};
-    prog_.shade_secondary_cache_query =
-        Program{"Shade (Secondary) (Cache Query)", ctx_.get(), &sh_.shade_secondary_cache_query, log};
-    prog_.shade_secondary_cache_query_sky =
-        Program{"Shade (Secondary) (Cache Query) (Sky)", ctx_.get(), &sh_.shade_secondary_cache_query_sky, log};
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED || b == BUCKET_VOID) {
+            continue;
+        }
+        prog_.shade_secondary_bucket[b] =
+            Program{bucket_names_plain[b], ctx_.get(), &sh_.shade_secondary_bucket[b], log};
+        prog_.shade_secondary_cache_query_bucket[b] =
+            Program{bucket_names_query[b], ctx_.get(), &sh_.shade_secondary_cache_query_bucket[b], log};
+        prog_.shade_primary_bucket[b] =
+            Program{bucket_names_plain_primary[b], ctx_.get(), &sh_.shade_primary_bucket[b], log};
+        prog_.shade_primary_cache_query_bucket[b] =
+            Program{bucket_names_query_primary[b], ctx_.get(), &sh_.shade_primary_cache_query_bucket[b], log};
+    }
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED) {
+            continue;
+        }
+        prog_.shade_secondary_cache_update_bucket[b] =
+            Program{bucket_names_update[b], ctx_.get(), &sh_.shade_secondary_cache_update_bucket[b], log};
+        prog_.shade_primary_cache_update_bucket[b] =
+            Program{bucket_names_update_primary[b], ctx_.get(), &sh_.shade_primary_cache_update_bucket[b], log};
+    }
     prog_.shade_sky = Program{"Shade Sky", ctx_.get(), &sh_.shade_sky, log};
     prog_.shade_sky_primary = Program{"Shade Sky (Primary)", ctx_.get(), &sh_.shade_sky_primary, log};
     prog_.intersect_scene_shadow = Program{"Intersect Scene (Shadow)", ctx_.get(), &sh_.intersect_scene_shadow, log};
@@ -2207,6 +2687,14 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
     prog_.nlm_filter = Program{"NLM Filter", ctx_.get(), &sh_.nlm_filter, log};
     prog_.debug_rt = Program{"Debug RT", ctx_.get(), &sh_.debug_rt, log};
     prog_.sort_local = Program{"Sort Local", ctx_.get(), &sh_.sort_local, log};
+    prog_.bucket_key_primary = Program{"Bucket Key (Primary)", ctx_.get(), &sh_.bucket_key_primary, log};
+    prog_.bucket_key_secondary = Program{"Bucket Key (Secondary)", ctx_.get(), &sh_.bucket_key_secondary, log};
+    prog_.bucket_key_primary_update =
+        Program{"Bucket Key (Primary) (Cache Update)", ctx_.get(), &sh_.bucket_key_primary_update, log};
+    prog_.bucket_key_secondary_update =
+        Program{"Bucket Key (Secondary) (Cache Update)", ctx_.get(), &sh_.bucket_key_secondary_update, log};
+    prog_.bucket_scan = Program{"Bucket Scan", ctx_.get(), &sh_.bucket_scan, log};
+    prog_.bucket_scatter = Program{"Bucket Scatter", ctx_.get(), &sh_.bucket_scatter, log};
     prog_.intersect_scene_indirect_rtpipe = Program{"Intersect Scene Indirect",
                                                     ctx_.get(),
                                                     &sh_.intersect_scene_indirect_rgen,
@@ -2234,10 +2722,6 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
         {pi_.intersect_scene_primary, prog_.intersect_scene_primary, -1, false},
         {pi_.intersect_scene_indirect, prog_.intersect_scene_indirect, -1, false},
         {pi_.intersect_area_lights, prog_.intersect_area_lights, -1, false},
-        {pi_.shade_primary, prog_.shade_primary, -1, false},
-        {pi_.shade_primary_sky, prog_.shade_primary_sky, -1, false},
-        {pi_.shade_secondary, prog_.shade_secondary, -1, false},
-        {pi_.shade_secondary_sky, prog_.shade_secondary_sky, -1, false},
         {pi_.shade_sky, prog_.shade_sky, -1, false},
         {pi_.shade_sky_primary, prog_.shade_sky_primary, -1, false},
         {pi_.intersect_scene_shadow, prog_.intersect_scene_shadow, -1, false},
@@ -2257,16 +2741,39 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
         pipelines_to_init.emplace_back(pi_.debug_rt, prog_.debug_rt, -1, false);
     }
     pipelines_to_init.emplace_back(pi_.sort_local, prog_.sort_local, -1, false);
+    pipelines_to_init.emplace_back(pi_.bucket_key_primary, prog_.bucket_key_primary, -1, false);
+    pipelines_to_init.emplace_back(pi_.bucket_key_secondary, prog_.bucket_key_secondary, -1, false);
+    pipelines_to_init.emplace_back(pi_.bucket_scan, prog_.bucket_scan, -1, false);
+    pipelines_to_init.emplace_back(pi_.bucket_scatter, prog_.bucket_scatter, -1, false);
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED || b == BUCKET_VOID) {
+            continue;
+        }
+        pipelines_to_init.emplace_back(pi_.shade_secondary_bucket[b], prog_.shade_secondary_bucket[b], -1, false);
+        pipelines_to_init.emplace_back(pi_.shade_primary_bucket[b], prog_.shade_primary_bucket[b], -1, false);
+    }
     if (use_spatial_cache_) {
-        pipelines_to_init.emplace_back(pi_.shade_primary_cache_update, prog_.shade_primary_cache_update, -1, false);
-        pipelines_to_init.emplace_back(pi_.shade_primary_cache_query, prog_.shade_primary_cache_query, -1, false);
-        pipelines_to_init.emplace_back(pi_.shade_primary_cache_query_sky, prog_.shade_primary_cache_query_sky, -1,
-                                       false);
 
-        pipelines_to_init.emplace_back(pi_.shade_secondary_cache_update, prog_.shade_secondary_cache_update, -1, false);
-        pipelines_to_init.emplace_back(pi_.shade_secondary_cache_query, prog_.shade_secondary_cache_query, -1, false);
-        pipelines_to_init.emplace_back(pi_.shade_secondary_cache_query_sky, prog_.shade_secondary_cache_query_sky, -1,
-                                       false);
+        for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+            if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED || b == BUCKET_VOID) {
+                continue;
+            }
+            pipelines_to_init.emplace_back(pi_.shade_secondary_cache_query_bucket[b],
+                                           prog_.shade_secondary_cache_query_bucket[b], -1, false);
+            pipelines_to_init.emplace_back(pi_.shade_primary_cache_query_bucket[b],
+                                           prog_.shade_primary_cache_query_bucket[b], -1, false);
+        }
+        pipelines_to_init.emplace_back(pi_.bucket_key_primary_update, prog_.bucket_key_primary_update, -1, false);
+        pipelines_to_init.emplace_back(pi_.bucket_key_secondary_update, prog_.bucket_key_secondary_update, -1, false);
+        for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+            if (b == BUCKET_MIX || b == BUCKET_SKY_DEFERRED) {
+                continue;
+            }
+            pipelines_to_init.emplace_back(pi_.shade_secondary_cache_update_bucket[b],
+                                           prog_.shade_secondary_cache_update_bucket[b], -1, false);
+            pipelines_to_init.emplace_back(pi_.shade_primary_cache_update_bucket[b],
+                                           prog_.shade_primary_cache_update_bucket[b], -1, false);
+        }
 
         pipelines_to_init.emplace_back(pi_.spatial_cache_update, prog_.spatial_cache_update, -1, false);
         pipelines_to_init.emplace_back(pi_.spatial_cache_update_perm, prog_.spatial_cache_update_perm, -1, false);

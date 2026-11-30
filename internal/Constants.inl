@@ -90,6 +90,26 @@ const int MATERIAL_INDEX_BITS = 16383; // 0b0011111111111111
 const uint MAT_FLAG_IMP_SAMPLE = (1u << 0u);
 const uint MAT_FLAG_MIX_ADD = (1u << 1u);
 
+//
+// Shading invocation buckets: eShadingNode values (0-6) plus the non-surface cases.
+// The key reads static scene data (tri_materials + material.type) and resolves Mix roots with a
+// chain walk, so every bucket id is a leaf material; slot 4 (Mix) stays empty in both CPU worlds.
+// Sky splits by cone spread: BUCKET_SKY_DEFERRED gets the deferred ShadeSky range pass,
+// BUCKET_SKY_SIMPLE the inline Evaluate_EnvColor body.
+//
+const int BUCKET_MIX = 4; // empty once the key resolves Mix roots (CPU and GPU key both)
+const int BUCKET_SKY_DEFERRED = 7;
+const int BUCKET_AREA_LIGHT = 8;
+const int BUCKET_VOID = 9;
+const int BUCKET_SKY_SIMPLE = 10;
+const int NUM_SHADING_BUCKETS = 11;
+
+// key marker for lanes the SIMD key pass skips (mask-off rays would otherwise classify as sky)
+const int BUCKET_NONE = 15;
+
+// bucket key layout: (bucket << BUCKET_KEY_SHIFT) | material index, one LSD radix digit at BUCKET_KEY_SHIFT
+const int BUCKET_KEY_SHIFT = 16;
+
 const int NUM_MIP_LEVELS = 12;
 const int MAX_MIP_LEVEL = NUM_MIP_LEVELS - 1;
 const int MIN_ATLAS_TEXTURE_SIZE = 4;

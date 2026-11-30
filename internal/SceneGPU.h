@@ -78,6 +78,9 @@ class Scene : public SceneCommon {
     SparseStorage<uint32_t> vtx_indices_;
 
     SparseStorage<material_t> materials_;
+    // bucket LUT by material offset (uint32_t(eShadingNode)), written in every push path; TLSF reuse rewrites the entry
+    std::vector<uint32_t> material_buckets_;
+    Buffer material_buckets_buf_;
     SparseStorage<atlas_texture_t> atlas_textures_;
     Cpu::SparseStorage<Image> bindless_textures_;
 
@@ -208,6 +211,8 @@ class Scene : public SceneCommon {
         materials_.Erase(m._block);
     }
 
+    void UpdateMaterialBucket_nolock(const uint32_t material_index, const eShadingNode type);
+
     MeshHandle AddMesh(const mesh_desc_t &m) override;
     void RemoveMesh(MeshHandle m) override {
         std::unique_lock<std::shared_timed_mutex> lock(mtx_);
@@ -259,8 +264,9 @@ inline Ray::NS::Scene::Scene(Context *ctx, const bool use_hwrt, const bool use_b
       use_astc_(use_tex_compression && ctx->astc_supported() && ARM_PLATFORM), nodes_(ctx, "Nodes"),
       leaf_prims_(ctx, "Leaf Prims"), tris_(ctx, "Tris"), tri_indices_(ctx, "Tri Indices"),
       tri_materials_(ctx, "Tri Materials"), mesh_instances_(ctx, "Mesh Instances"), vertices_(ctx, "Vertices"),
-      vtx_indices_(ctx, "Vtx Indices"), materials_(ctx, "Materials"), atlas_textures_(ctx, "Atlas Textures"),
-      bindless_tex_data_{ctx},
+      vtx_indices_(ctx, "Vtx Indices"), materials_(ctx, "Materials"),
+      material_buckets_buf_("Material Buckets", ctx, eBufType::Storage, 64u * uint32_t(sizeof(uint32_t))),
+      atlas_textures_(ctx, "Atlas Textures"), bindless_tex_data_{ctx},
       tex_atlases_{{ctx, "Atlas RGBA", eFormat::RGBA8, eFilter::Nearest, TEXTURE_ATLAS_SIZE, TEXTURE_ATLAS_SIZE},
                    {ctx, "Atlas RGB", eFormat::RGB8, eFilter::Nearest, TEXTURE_ATLAS_SIZE, TEXTURE_ATLAS_SIZE},
                    {ctx, "Atlas RG", eFormat::RG8, eFilter::Nearest, TEXTURE_ATLAS_SIZE, TEXTURE_ATLAS_SIZE},
@@ -981,7 +987,25 @@ inline Ray::MaterialHandle Ray::NS::Scene::AddMaterial_nolock(const shading_node
     mat.normal_map_strength_unorm = pack_unorm_16(clamp(m.normal_map_intensity, 0.0f, 1.0f));
 
     const std::pair<uint32_t, uint32_t> mi = materials_.push(mat);
+    UpdateMaterialBucket_nolock(mi.first, m.type);
     return MaterialHandle{mi.first, mi.second};
+}
+
+inline void Ray::NS::Scene::UpdateMaterialBucket_nolock(const uint32_t material_index, const eShadingNode type) {
+    if (material_index >= material_buckets_.size()) {
+        material_buckets_.resize(material_index + 1, uint32_t(eShadingNode::Diffuse));
+        material_buckets_buf_.Resize(uint32_t(material_buckets_.size()) * uint32_t(sizeof(uint32_t)));
+    }
+    material_buckets_[material_index] = uint32_t(type);
+
+    CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
+    Buffer temp_buf = Buffer("Temp staging buf", ctx_, eBufType::Upload, sizeof(uint32_t));
+    *reinterpret_cast<uint32_t *>(temp_buf.Map()) = uint32_t(type);
+    temp_buf.Unmap();
+    material_buckets_buf_.UpdateSubRegion(material_index * uint32_t(sizeof(uint32_t)), uint32_t(sizeof(uint32_t)),
+                                          temp_buf, 0, cmd_buf);
+    EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
+    temp_buf.FreeImmediate();
 }
 
 inline Ray::MaterialHandle Ray::NS::Scene::AddMaterial(const principled_mat_desc_t &m) {
@@ -1017,6 +1041,7 @@ inline Ray::MaterialHandle Ray::NS::Scene::AddMaterial(const principled_mat_desc
     main_mat.coat_ior = m.coat.ior;
 
     const std::pair<uint32_t, uint32_t> mi = materials_.push(main_mat);
+    UpdateMaterialBucket_nolock(mi.first, eShadingNode::Principled);
     auto root_node = MaterialHandle{mi.first, mi.second};
     MaterialHandle emissive_node = InvalidMaterialHandle, transparent_node = InvalidMaterialHandle;
 

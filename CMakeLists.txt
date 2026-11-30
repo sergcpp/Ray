@@ -387,6 +387,13 @@ if(WIN32)
 endif(WIN32)
 
 set(SHADER_FILES    internal/shaders/_interface_common.h
+                    internal/shaders/bucket_common.h
+                    internal/shaders/bucket_key.comp.glsl
+                    internal/shaders/bucket_key_interface.h
+                    internal/shaders/bucket_scan.comp.glsl
+                    internal/shaders/bucket_scan_interface.h
+                    internal/shaders/bucket_scatter.comp.glsl
+                    internal/shaders/bucket_scatter_interface.h
                     internal/shaders/common.glsl
                     internal/shaders/debug_rt.comp.glsl
                     internal/shaders/debug_rt_interface.h

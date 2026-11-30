@@ -28,8 +28,8 @@ class Program {
 
     Context *ctx_ = nullptr;
     ID3D12RootSignature *root_signature_ = nullptr;
-    //SmallVector<VkDescriptorSetLayout, 4> descr_set_layouts_;
-    //SmallVector<VkPushConstantRange, 8> pc_ranges_;
+    // SmallVector<VkDescriptorSetLayout, 4> descr_set_layouts_;
+    // SmallVector<VkPushConstantRange, 8> pc_ranges_;
     SmallVector<short, 16> descr_indices_[3];
     int pc_param_index_ = -1;
 
@@ -95,11 +95,15 @@ class Program {
         return int(descr_indices_[table][i]);
     }
 
-    //uint32_t descr_set_layouts_count() const { return uint32_t(descr_set_layouts_.size()); }
-    //const VkDescriptorSetLayout *descr_set_layouts() const { return descr_set_layouts_.cdata(); }
+    // the root signature has no descriptor table for this table index when the PSO declared
+    // no resource for it (dxc DCEs unused declarations, per-variant); setting such a table faults
+    bool has_descr_table(const int table) const { return !descr_indices_[table].empty(); }
 
-    //uint32_t pc_range_count() const { return uint32_t(pc_ranges_.size()); }
-    //const VkPushConstantRange *pc_ranges() const { return pc_ranges_.data(); }
+    // uint32_t descr_set_layouts_count() const { return uint32_t(descr_set_layouts_.size()); }
+    // const VkDescriptorSetLayout *descr_set_layouts() const { return descr_set_layouts_.cdata(); }
+
+    // uint32_t pc_range_count() const { return uint32_t(pc_ranges_.size()); }
+    // const VkPushConstantRange *pc_ranges() const { return pc_ranges_.data(); }
     int pc_param_index() const { return pc_param_index_; }
 
     bool Init(Shader *vs_ref, Shader *fs_ref, Shader *tcs_ref, Shader *tes_ref, ILog *log);
@@ -107,7 +111,7 @@ class Program {
     bool Init(Shader *raygen_ref, Shader *closesthit_ref, Shader *anyhit_ref, Shader *miss_ref,
               Shader *intersection_ref, ILog *log);
 };
-} // namespace Vk
+} // namespace Dx
 } // namespace Ray
 
 #ifdef _MSC_VER

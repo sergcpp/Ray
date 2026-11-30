@@ -103,16 +103,17 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
 
             if (b.trg == eBindTarget::TexSampled) {
                 const short sampler_index = prog->descr_index(1, b.loc);
+                if (sampler_index != -1) {
+                    D3D12_CPU_DESCRIPTOR_HANDLE src_sampler_handle =
+                        b.handle.tex->handle().sampler_ref.heap->GetCPUDescriptorHandleForHeapStart();
+                    src_sampler_handle.ptr += SAMPLER_INCR * b.handle.tex->handle().sampler_ref.offset;
 
-                D3D12_CPU_DESCRIPTOR_HANDLE src_sampler_handle =
-                    b.handle.tex->handle().sampler_ref.heap->GetCPUDescriptorHandleForHeapStart();
-                src_sampler_handle.ptr += SAMPLER_INCR * b.handle.tex->handle().sampler_ref.offset;
+                    D3D12_CPU_DESCRIPTOR_HANDLE dst_sampler_handle = sampler_cpu_handle;
+                    dst_sampler_handle.ptr += SAMPLER_INCR * sampler_index;
 
-                D3D12_CPU_DESCRIPTOR_HANDLE dst_sampler_handle = sampler_cpu_handle;
-                dst_sampler_handle.ptr += SAMPLER_INCR * sampler_index;
-
-                device->CopyDescriptorsSimple(1, dst_sampler_handle, src_sampler_handle,
-                                              D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+                    device->CopyDescriptorsSimple(1, dst_sampler_handle, src_sampler_handle,
+                                                  D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+                }
             }
         } else if (b.trg == eBindTarget::TexArray || b.trg == eBindTarget::TexArraySampled) {
             for (int i = 0; i < b.handle.count; ++i) {
@@ -127,16 +128,17 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
 
                 if (b.trg == eBindTarget::TexArraySampled) {
                     const short sampler_index = prog->descr_index(1, b.loc);
+                    if (sampler_index != -1) {
+                        D3D12_CPU_DESCRIPTOR_HANDLE src_sampler_handle =
+                            b.handle.tex_arr[i].sampler_ref().heap->GetCPUDescriptorHandleForHeapStart();
+                        src_sampler_handle.ptr += SAMPLER_INCR * b.handle.tex_arr[i].sampler_ref().offset;
 
-                    D3D12_CPU_DESCRIPTOR_HANDLE src_sampler_handle =
-                        b.handle.tex_arr[i].sampler_ref().heap->GetCPUDescriptorHandleForHeapStart();
-                    src_sampler_handle.ptr += SAMPLER_INCR * b.handle.tex_arr[i].sampler_ref().offset;
+                        D3D12_CPU_DESCRIPTOR_HANDLE dst_sampler_handle = sampler_cpu_handle;
+                        dst_sampler_handle.ptr += SAMPLER_INCR * (sampler_index + i);
 
-                    D3D12_CPU_DESCRIPTOR_HANDLE dst_sampler_handle = sampler_cpu_handle;
-                    dst_sampler_handle.ptr += SAMPLER_INCR * (sampler_index + i);
-
-                    device->CopyDescriptorsSimple(1, dst_sampler_handle, src_sampler_handle,
-                                                  D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+                        device->CopyDescriptorsSimple(1, dst_sampler_handle, src_sampler_handle,
+                                                      D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+                    }
                 }
             }
         } else if (b.trg == eBindTarget::UBuf || b.trg == eBindTarget::SBufRO) {
@@ -263,10 +265,10 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
         ctx->uniform_data_buf_offs[ctx->backend_frame] += 256;
     }
 
-    if (descr_sizes.cbv_srv_uav_count) {
+    if (descr_sizes.cbv_srv_uav_count && prog->has_descr_table(0)) {
         cmd_buf->SetComputeRootDescriptorTable(0, cbv_srv_uav_gpu_handle);
     }
-    if (descr_sizes.sampler_count) {
+    if (descr_sizes.sampler_count && prog->has_descr_table(1)) {
         cmd_buf->SetComputeRootDescriptorTable(1, sampler_gpu_handle);
     }
 }

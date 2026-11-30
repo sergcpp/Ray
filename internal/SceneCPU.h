@@ -67,6 +67,8 @@ class Scene : public SceneCommon {
     SparseStorage<uint32_t> vtx_indices_;
 
     SparseStorage<material_t> materials_;
+    // bucket LUT by material offset, written in every push path; TLSF reuse rewrites the entry before reuse
+    std::vector<uint32_t> material_buckets_;
 
     TexStorageRGBA tex_storage_rgba_;
     TexStorageRGB tex_storage_rgb_;
@@ -137,6 +139,13 @@ class Scene : public SceneCommon {
     void RemoveMaterial(const MaterialHandle m) override {
         std::unique_lock<std::shared_timed_mutex> lock(mtx_);
         materials_.Erase(m._block);
+    }
+
+    void UpdateMaterialBucket_nolock(const uint32_t material_index, const eShadingNode type) {
+        if (material_index >= material_buckets_.size()) {
+            material_buckets_.resize(material_index + 1, uint32_t(eShadingNode::Diffuse));
+        }
+        material_buckets_[material_index] = uint32_t(type);
     }
 
     MeshHandle AddMesh(const mesh_desc_t &m) override;

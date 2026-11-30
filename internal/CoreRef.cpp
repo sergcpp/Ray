@@ -2043,6 +2043,15 @@ int Ray::Ref::GatherRays(Span<const ray_data_t> rays, const uint32_t perm[], Spa
     return int(out_rays.size());
 }
 
+int Ray::Ref::GatherHits(Span<const hit_data_t> inters, const uint32_t perm[], Span<hit_data_t> out_inters) {
+    // hits carry no self-index, so shading pairs them with rays purely by slot: same perm as GatherRays
+    assert(uint32_t(out_inters.size()) <= uint32_t(inters.size()));
+    for (uint32_t i = 0; i < uint32_t(out_inters.size()); ++i) {
+        out_inters[i] = inters[perm[i]];
+    }
+    return int(out_inters.size());
+}
+
 int Ray::Ref::SortRays_CPU(Span<const ray_data_t> rays, const float root_min[3], const float cell_size[3],
                            uint32_t hash_values[], uint32_t scan_values[], ray_chunk_t chunks[],
                            ray_chunk_t chunks_temp[]) {

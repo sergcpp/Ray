@@ -403,47 +403,35 @@ def main():
     # Lights intersection
     compile_shader_async(src_name="intersect_area_lights.comp.glsl", defines="-DPRIMARY=0")
 
-    # Shading
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_atlas.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_atlas_sky.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_atlas_cache_update.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=0 -DCACHE_UPDATE=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_atlas_cache_query.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=0 -DCACHE_QUERY=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_atlas_cache_query_sky.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=0 -DCACHE_QUERY=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_bindless.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_bindless_sky.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_bindless_cache_update.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=1 -DCACHE_UPDATE=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_bindless_cache_query.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=1 -DCACHE_QUERY=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_primary_bindless_cache_query_sky.comp.spv",
-                         defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=1 -DCACHE_QUERY=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_atlas.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_atlas_sky.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_atlas_cache_update.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_UPDATE=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_atlas_cache_query.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_atlas_cache_query_sky.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=0 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_bindless.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_bindless_sky.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DDETAILED_SKY=1")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_bindless_cache_update.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_UPDATE=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_bindless_cache_query.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DDETAILED_SKY=0")
-    compile_shader_async(src_name="shade.comp.glsl", spv_name="shade_secondary_bindless_cache_query_sky.comp.spv",
-                         defines="-DPRIMARY=0 -DINDIRECT=1 -DBINDLESS=1 -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DDETAILED_SKY=1")
+    # Shading. No DETAILED_SKY axis: the bucket key pass owns the deferred-sky list, so no shade
+    # variant writes it. Every shade dispatch is a -DBUCKET permutation (below) - there is no
+    # ubershader left, the cache-Update pass runs its own partition and key variants.
+
+    # Per-bucket shade permutations (primary and secondary): BUCKET == bucket id (Constants.inl).
+    # The key pass resolves the material chain (Mix roots included) so the arm chain folds, and the
+    # area-light (8) / simple-sky (10) buckets shade without the surface prologue. No variant for
+    # 4 (Mix: resolved by the key) or 7 (deferred sky: shade_sky pass); void (9) exists only in the
+    # cache-Update axis, where the deposit kernel records the hit so the lane must store black.
+    for bucket in (0, 1, 2, 3, 5, 6, 8, 10):
+        for bindless in (0, 1):
+            binding = "bindless" if bindless else "atlas"
+            for primary in (0, 1):
+                pass_name = "primary" if primary else "secondary"
+                compile_shader_async(src_name="shade.comp.glsl",
+                                     spv_name="shade_%s_%s_bucket%d.comp.spv" % (pass_name, binding, bucket),
+                                     defines="-DPRIMARY=%d -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DBUCKET=%d" % (primary, bindless, bucket))
+                compile_shader_async(src_name="shade.comp.glsl",
+                                     spv_name="shade_%s_%s_cache_query_bucket%d.comp.spv" % (pass_name, binding, bucket),
+                                     defines="-DPRIMARY=%d -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DBUCKET=%d" % (primary, bindless, bucket))
+
+    for bucket in (0, 1, 2, 3, 5, 6, 8, 9, 10):
+        for bindless in (0, 1):
+            binding = "bindless" if bindless else "atlas"
+            for primary in (0, 1):
+                pass_name = "primary" if primary else "secondary"
+                compile_shader_async(src_name="shade.comp.glsl",
+                                     spv_name="shade_%s_%s_cache_update_bucket%d.comp.spv" % (pass_name, binding, bucket),
+                                     defines="-DPRIMARY=%d -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_UPDATE=1 -DBUCKET=%d" % (primary, bindless, bucket))
 
     # Sky
     compile_shader_async(src_name="shade_sky.comp.glsl", spv_name="shade_sky.comp.spv", defines="-DBAKE=0 -DPRIMARY=0")
@@ -481,6 +469,29 @@ def main():
 
     # Sorting
     compile_shader_async(src_name="sort_local.comp.glsl")
+
+    # Bucket partition (per-material-type shade permutations): key pass + scan + counting-sort scatter.
+    # Both key passes resolve Mix chains (the walk samples the mix texture, so each needs an atlas and
+    # a bindless variant). The image-pass keys own the deferred-sky list (SKY_LIST=1); the cache-Update
+    # pass keys never defer sky (its misses key as simple sky), so they only read the counters.
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_primary.comp.spv",
+                         defines="-DPRIMARY=1 -DCACHE_UPDATE=0 -DSKY_LIST=1 -DBINDLESS=0")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_primary_bindless.comp.spv",
+                         defines="-DPRIMARY=1 -DCACHE_UPDATE=0 -DSKY_LIST=1 -DBINDLESS=1")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_secondary.comp.spv",
+                         defines="-DPRIMARY=0 -DCACHE_UPDATE=0 -DSKY_LIST=1 -DBINDLESS=0")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_secondary_bindless.comp.spv",
+                         defines="-DPRIMARY=0 -DCACHE_UPDATE=0 -DSKY_LIST=1 -DBINDLESS=1")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_primary_update.comp.spv",
+                         defines="-DPRIMARY=1 -DCACHE_UPDATE=1 -DSKY_LIST=0 -DBINDLESS=0")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_primary_update_bindless.comp.spv",
+                         defines="-DPRIMARY=1 -DCACHE_UPDATE=1 -DSKY_LIST=0 -DBINDLESS=1")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_secondary_update.comp.spv",
+                         defines="-DPRIMARY=0 -DCACHE_UPDATE=1 -DSKY_LIST=0 -DBINDLESS=0")
+    compile_shader_async(src_name="bucket_key.comp.glsl", spv_name="bucket_key_secondary_update_bindless.comp.spv",
+                         defines="-DPRIMARY=0 -DCACHE_UPDATE=1 -DSKY_LIST=0 -DBINDLESS=1")
+    compile_shader_async(src_name="bucket_scan.comp.glsl")
+    compile_shader_async(src_name="bucket_scatter.comp.glsl")
 
     # Other
     compile_shader_async(src_name="prepare_indir_args.comp.glsl")

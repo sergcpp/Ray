@@ -119,23 +119,37 @@ void Sample_PrincipledNode(const pass_settings_t &ps, const ray_data_t &ray, con
                            ray_data_t &new_ray);
 
 // Shade
-color_rgba_t ShadeSurface(const pass_settings_t &ps, const float limits[2], eSpatialCacheMode cache_mode,
-                          const hit_data_t &inter, const ray_data_t &ray, uint32_t ray_index, const uint32_t rand_seq[],
-                          uint32_t rand_seed, int iteration, const scene_data_t &sc,
-                          const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
-                          int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays, int *out_shadow_rays_count,
-                          uint32_t *out_def_sky, int *out_def_sky_count, color_rgba_t *out_base_color,
-                          color_rgba_t *out_depth_normal);
-void ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays,
-                  const uint32_t rand_seq[], uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode,
-                  const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
-                  int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays, int *out_shadow_rays_count,
-                  uint32_t *out_def_sky, int *out_def_sky_count, int img_w, float mix_factor, color_rgba_t *out_color,
-                  color_rgba_t *out_base_color, color_rgba_t *out_depth_normal);
+// Bucket keys + permutation for per-type shading invocation. Keys come from static scene data only
+// (tri_materials + material type); a Mix-rooted hit has its chain resolved here, so the shade body never
+// runtime-switches on material type and out_mix_weights carries the chain weight. out_counts must be
+// pre-zeroed; ComputeHitBuckets only adds into it.
+// cache_mode decides whether a miss defers sky: the Update pass never does (its miss radiance feeds
+// cache propagation inline), so it must not key the zero-radiance SKY_DEFERRED bucket.
+void ComputeHitBuckets(Span<const hit_data_t> inters, Span<const ray_data_t> rays, eSpatialCacheMode cache_mode,
+                       const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                       uint32_t rand_seed, int iteration, Span<uint32_t> out_keys, Span<float> out_mix_weights,
+                       uint32_t out_counts[NUM_SHADING_BUCKETS]);
+// rays/hits are never moved - perm[] is the fetch order (perm[dest] = source index, stable per bucket).
+// pad_to aligns each bucket range to a ray packet (the SIMD shade reads whole packets); pad slots carry
+// sentinel_lane, a neutral source slot (mask == 0, v < 0).
+void BuildBucketPermutation(Span<const uint32_t> keys, const uint32_t counts[NUM_SHADING_BUCKETS], Span<uint32_t> perm,
+                            uint32_t out_offsets[NUM_SHADING_BUCKETS + 1], uint32_t pad_to = 1,
+                            uint32_t sentinel_lane = 0);
+// mat_indices: resolved material key per ray of the range, aligned with the gathered rays/hits
+// (the range is a contiguous slice of the gathered arrays, so range position == index); only read
+// when bucket >= 0
+void ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays, int bucket,
+                  Span<const uint32_t> mat_indices, Span<const float> mix_weights, const uint32_t rand_seq[],
+                  uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                  const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
+                  int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                  float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                  color_rgba_t *out_depth_normal);
 void ShadeSecondary(const pass_settings_t &ps, float clamp_direct, Span<const hit_data_t> inters,
-                    Span<const ray_data_t> rays, const uint32_t rand_seq[], uint32_t rand_seed, int iteration,
+                    Span<const ray_data_t> rays, int bucket, Span<const uint32_t> mat_indices,
+                    Span<const float> mix_weights, const uint32_t rand_seq[], uint32_t rand_seed, int iteration,
                     eSpatialCacheMode cache_mode, const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
                     ray_data_t *out_secondary_rays, int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays,
-                    int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count, int img_w,
-                    color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normal);
+                    int *out_shadow_rays_count, int img_w, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                    color_rgba_t *out_depth_normal);
 } // namespace Ray::Ref

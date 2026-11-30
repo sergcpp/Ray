@@ -274,6 +274,18 @@ void SampleMeshInTextureSpace(int iteration, int obj_index, int uv_layer, const 
 
 // Applies the index map: lane l of out packet i is ray perm[i*S + l]; returns the active packet count
 template <int S> int GatherRays(Span<const ray_data_t<S>> rays, const uint32_t perm[], Span<ray_data_t<S>> out_rays);
+// The hit twin of GatherRays: same lane-granular fetch order, so rays and hits stay paired by slot
+template <int S>
+int GatherHits(Span<const hit_data_t<S>> inters, const uint32_t perm[], Span<hit_data_t<S>> out_inters);
+// Per-lane bucket keys from static scene data only; mask-off lanes get
+// BUCKET_NONE and are left out of the counts. out_counts must be pre-zeroed. NOT the REF key yet:
+// the SIMD key stays static (Mix roots keep the Mix bucket), the textures/rand/mws params
+// keep the shared BuildBuckets plumbing compiling.
+template <int S>
+void ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays, eSpatialCacheMode cache_mode,
+                       const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                       uint32_t rand_seed, int iteration, uint32_t out_keys[], float out_mix_weights[],
+                       uint32_t out_counts[NUM_SHADING_BUCKETS]);
 // Sorting rays: produces the index map scan_values[dest] = source ray index, rays are never reordered in place
 template <int S>
 int SortRays_CPU(Span<const ray_data_t<S>> rays, const float root_min[3], const float cell_size[3],
@@ -602,34 +614,66 @@ void Sample_PrincipledNode(const pass_settings_t &ps, const ray_data_t<S> &ray, 
                            ivec<S> &secondary_mask, ray_data_t<S> &new_ray);
 
 // Shade
-template <int S>
+
+// The material-bucket body: the chain-aware key resolved the Mix root, so no Mix walk and no runtime
+// type dispatch - the arm and the material-conditioned guards are fixed by Bucket (see Constants.inl).
+// The key's chain selection weight rides in mws and folds into throughput at the shade terminals.
+template <int S, int Bucket>
 void ShadeSurface(const pass_settings_t &ps, const float limits[2], eSpatialCacheMode cache_mode,
                   const uint32_t rand_seq[], uint32_t rand_seed, int iteration, const hit_data_t<S> &inter,
-                  const ray_data_t<S> &ray, uint32_t ray_index, const scene_data_t &sc,
-                  const Cpu::TexStorageBase *const tex_atlases[], fvec<S> out_rgba[4],
-                  ray_data_t<S> out_secondary_rays[], int *out_secondary_rays_count, shadow_ray_t<S> out_shadow_rays[],
-                  int *out_shadow_rays_count, uint32_t out_def_sky[], int *out_def_sky_count, fvec<S> out_base_color[4],
+                  const ray_data_t<S> &ray, [[maybe_unused]] uint32_t ray_index, const uint32_t mat_indices[],
+                  const float mws[], const scene_data_t &sc, const Cpu::TexStorageBase *const tex_atlases[],
+                  fvec<S> out_rgba[4], ray_data_t<S> out_secondary_rays[], int *out_secondary_rays_count,
+                  shadow_ray_t<S> out_shadow_rays[], int *out_shadow_rays_count, fvec<S> out_base_color[4],
                   fvec<S> out_depth_normals[4]);
+// Bodies for the non-material buckets: wide-cone sky miss, area-light hit, and nothing at all.
+template <int S>
+void ShadeSkySimpleSample(const pass_settings_t &ps, const float limits[2], eSpatialCacheMode cache_mode,
+                          const hit_data_t<S> &inter, const ray_data_t<S> &ray, const uint32_t rand_seq[],
+                          uint32_t rand_seed, int iteration, const scene_data_t &sc,
+                          const Cpu::TexStorageBase *const textures[], fvec<S> out_rgba[4]);
+template <int S>
+void ShadeAreaLightSample(const float limits[2], eSpatialCacheMode cache_mode, const hit_data_t<S> &inter,
+                          const ray_data_t<S> &ray, const uint32_t rand_seq[], uint32_t rand_seed, int iteration,
+                          const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], fvec<S> out_rgba[4]);
+template <int S> void ShadeZeroSample(fvec<S> out_rgba[4]);
+// One compiled variant per bucket: the packet loop + image writes around the bucket-fixed body.
+template <int S, int Bucket>
+void ShadePrimarySamples(const pass_settings_t &ps, Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
+                         Span<const uint32_t> mat_indices, Span<const float> mws, const uint32_t rand_seq[],
+                         uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                         const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
+                         int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count,
+                         int img_w, float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                         color_rgba_t *out_depth_normals);
+template <int S, int Bucket>
+void ShadeSecondarySamples(const pass_settings_t &ps, float clamp_direct, Span<const hit_data_t<S>> inters,
+                           Span<const ray_data_t<S>> rays, Span<const uint32_t> mat_indices, Span<const float> mws,
+                           const uint32_t rand_seq[], uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode,
+                           const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
+                           ray_data_t<S> *out_secondary_rays, int *out_secondary_rays_count,
+                           shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                           color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normals);
 template <int S>
 void ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
-                  const uint32_t rand_seq[], uint32_t rans_seed, int iteration, eSpatialCacheMode cache_mode,
-                  const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
-                  ray_data_t<S> *out_secondary_rays, int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays,
-                  int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count, int img_w,
-                  float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                  int bucket, Span<const uint32_t> mat_indices, Span<const float> mws, const uint32_t rand_seq[],
+                  uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                  const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
+                  int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count,
+                  int img_w, float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
                   color_rgba_t *out_depth_normals);
 template <int S>
 void ShadeSecondary(const pass_settings_t &ps, float clamp_direct, Span<const hit_data_t<S>> inters,
-                    Span<const ray_data_t<S>> rays, const uint32_t rand_seq[], uint32_t rand_seed, int iteration,
-                    eSpatialCacheMode cache_mode, const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
+                    Span<const ray_data_t<S>> rays, int bucket, Span<const uint32_t> mat_indices, Span<const float> mws,
+                    const uint32_t rand_seq[], uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode,
+                    const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
                     ray_data_t<S> *out_secondary_rays, int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays,
-                    int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count, int img_w,
-                    color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normal);
+                    int *out_shadow_rays_count, int img_w, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                    color_rgba_t *out_depth_normal);
 
 template <int S>
 void ShadeSky(const pass_settings_t &ps, float limit, Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
-              Span<const uint32_t> ray_indices, const scene_data_t &sc, int iteration, int img_w,
-              color_rgba_t *out_color);
+              const scene_data_t &sc, int iteration, int img_w, color_rgba_t *out_color);
 
 // Radiance caching
 template <int S>
@@ -664,6 +708,9 @@ class SIMDPolicyBase {
 #else
     using unet_stage_t = tensor_t;
 #endif
+
+    // one shade slot is a whole ray packet: bucket ranges are padded to this many lanes
+    static constexpr int ray_lanes = RPSize;
 
   protected:
     static force_inline void GeneratePrimaryRays(const camera_t &cam, const rect_t &r, const int w, const int h,
@@ -707,6 +754,20 @@ class SIMDPolicyBase {
         return NS::GatherRays<RPSize>(rays, perm, out_rays);
     }
 
+    static force_inline int GatherHits(Span<const HitDataType> inters, const uint32_t perm[],
+                                       Span<HitDataType> out_inters) {
+        return NS::GatherHits<RPSize>(inters, perm, out_inters);
+    }
+
+    static force_inline void ComputeHitBuckets(Span<const HitDataType> inters, Span<const RayDataType> rays,
+                                               eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                                               const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                                               const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
+                                               float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+        NS::ComputeHitBuckets<RPSize>(inters, rays, cache_mode, sc, textures, rand_seq, rand_seed, iteration, out_keys,
+                                      out_mix_weights, out_counts);
+    }
+
     static force_inline int SortRays_CPU(Span<const RayDataType> rays, const float root_min[3],
                                          const float cell_size[3], RayHashType hash_values[], uint32_t scan_values[],
                                          ray_chunk_t chunks[], ray_chunk_t chunks_temp[]) {
@@ -722,48 +783,46 @@ class SIMDPolicyBase {
     }
 
     static force_inline void ShadePrimary(const pass_settings_t &ps, Span<const HitDataType> inters,
-                                          Span<const RayDataType> rays, const uint32_t rand_seq[],
-                                          const uint32_t rand_seed, const int iteration,
-                                          const eSpatialCacheMode cache_mode, const scene_data_t &sc,
-                                          const Cpu::TexStorageBase *const textures[], RayDataType *out_secondary_rays,
-                                          int *out_secondary_rays_count, ShadowRayType *out_shadow_rays,
-                                          int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count,
-                                          int img_w, float mix_factor, color_rgba_t *out_color,
-                                          color_rgba_t *out_base_color, color_rgba_t *out_depth_normal) {
-        NS::ShadePrimary<RPSize>(ps, inters, rays, rand_seq, rand_seed, iteration, cache_mode, sc, textures,
-                                 out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count,
-                                 out_def_sky, out_def_sky_count, img_w, mix_factor, out_color, out_base_color,
-                                 out_depth_normal);
+                                          Span<const RayDataType> rays, int bucket, Span<const uint32_t> mat_indices,
+                                          Span<const float> mws, const uint32_t rand_seq[], const uint32_t rand_seed,
+                                          const int iteration, const eSpatialCacheMode cache_mode,
+                                          const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
+                                          RayDataType *out_secondary_rays, int *out_secondary_rays_count,
+                                          ShadowRayType *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                                          float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                                          color_rgba_t *out_depth_normal) {
+        NS::ShadePrimary<RPSize>(ps, inters, rays, bucket, mat_indices, mws, rand_seq, rand_seed, iteration, cache_mode,
+                                 sc, textures, out_secondary_rays, out_secondary_rays_count, out_shadow_rays,
+                                 out_shadow_rays_count, img_w, mix_factor, out_color, out_base_color, out_depth_normal);
     }
 
     static force_inline void
     ShadeSecondary(const pass_settings_t &ps, const float clamp_direct, Span<const HitDataType> inters,
-                   Span<const RayDataType> rays, const uint32_t rand_seq[], const uint32_t rand_seed,
-                   const int iteration, const eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                   Span<const RayDataType> rays, int bucket, Span<const uint32_t> mat_indices, Span<const float> mws,
+                   const uint32_t rand_seq[], const uint32_t rand_seed, const int iteration,
+                   const eSpatialCacheMode cache_mode, const scene_data_t &sc,
                    const Cpu::TexStorageBase *const textures[], RayDataType *out_secondary_rays,
-                   int *out_secondary_rays_count, ShadowRayType *out_shadow_rays, int *out_shadow_rays_count,
-                   uint32_t *out_def_sky, int *out_def_sky_count, int img_w, color_rgba_t *out_color,
-                   color_rgba_t *out_base_color, color_rgba_t *out_depth_normal) {
-        NS::ShadeSecondary<RPSize>(ps, clamp_direct, inters, rays, rand_seq, rand_seed, iteration, cache_mode, sc,
-                                   textures, out_secondary_rays, out_secondary_rays_count, out_shadow_rays,
-                                   out_shadow_rays_count, out_def_sky, out_def_sky_count, img_w, out_color,
-                                   out_base_color, out_depth_normal);
+                   int *out_secondary_rays_count, ShadowRayType *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                   color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normal) {
+        NS::ShadeSecondary<RPSize>(ps, clamp_direct, inters, rays, bucket, mat_indices, mws, rand_seq, rand_seed,
+                                   iteration, cache_mode, sc, textures, out_secondary_rays, out_secondary_rays_count,
+                                   out_shadow_rays, out_shadow_rays_count, img_w, out_color, out_base_color,
+                                   out_depth_normal);
     }
 
     static force_inline void ShadeSkyPrimary(const pass_settings_t &ps, Span<const HitDataType> inters,
-                                             Span<const RayDataType> rays, Span<const uint32_t> ray_indices,
-                                             const scene_data_t &sc, const int iteration, const int img_w,
-                                             color_rgba_t *out_color) {
+                                             Span<const RayDataType> rays, const scene_data_t &sc, const int iteration,
+                                             const int img_w, color_rgba_t *out_color) {
         const float limit = (ps.clamp_direct != 0.0f) ? 3.0f * ps.clamp_direct : FLT_MAX;
-        NS::ShadeSky(ps, limit, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+        NS::ShadeSky(ps, limit, inters, rays, sc, iteration, img_w, out_color);
     }
 
     static force_inline void ShadeSkySecondary(const pass_settings_t &ps, const float clamp_direct,
                                                Span<const HitDataType> inters, Span<const RayDataType> rays,
-                                               Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                                               const int iteration, const int img_w, color_rgba_t *out_color) {
+                                               const scene_data_t &sc, const int iteration, const int img_w,
+                                               color_rgba_t *out_color) {
         const float limit = (clamp_direct != 0.0f) ? 3.0f * clamp_direct : FLT_MAX;
-        NS::ShadeSky(ps, limit, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+        NS::ShadeSky(ps, limit, inters, rays, sc, iteration, img_w, out_color);
     }
 
     static force_inline void SpatialCacheUpdate(const cache_grid_params_t &params, Span<const HitDataType> inters,
@@ -4154,6 +4213,297 @@ int Ray::NS::GatherRays(Span<const ray_data_t<S>> rays, const uint32_t perm[], S
     }
 
     return rays_count;
+}
+
+// The hit twin of GatherRays: hits carry no self-index, so shading pairs them with rays purely by slot.
+// No early exit: padding slots are part of the fetch order (they read the neutral tail slot).
+template <int S>
+int Ray::NS::GatherHits(Span<const hit_data_t<S>> inters, const uint32_t perm[], Span<hit_data_t<S>> out_inters) {
+    const int hits_count = int(out_inters.size());
+    assert(hits_count <= int(inters.size()));
+
+    constexpr int struct_words = int(sizeof(hit_data_t<S>) / 4);
+    constexpr int lane_bits = (S == 4 ? 2 : (S == 8 ? 3 : (S == 16 ? 4 : 0)));
+    static_assert((1 << lane_bits) == S, "hit packet size must be a power of two");
+
+    const char *const hb = reinterpret_cast<const char *>(inters.data());
+    const int *const f_obj = reinterpret_cast<const int *>(hb + offsetof(hit_data_t<S>, obj_index));
+    const int *const f_prim = reinterpret_cast<const int *>(hb + offsetof(hit_data_t<S>, prim_index));
+    const float *const f_t = reinterpret_cast<const float *>(hb + offsetof(hit_data_t<S>, t));
+    const float *const f_u = reinterpret_cast<const float *>(hb + offsetof(hit_data_t<S>, u));
+    const float *const f_v = reinterpret_cast<const float *>(hb + offsetof(hit_data_t<S>, v));
+
+    for (int i = 0; i < hits_count; i++) {
+        const ivec<S> src{reinterpret_cast<const int *>(&perm[i * S])};
+        const ivec<S> idx = ((src >> lane_bits) * struct_words) + (src & (S - 1));
+
+        hit_data_t<S> &dst = out_inters[i];
+        dst.obj_index = gather(f_obj, idx);
+        dst.prim_index = gather(f_prim, idx);
+        dst.t = gather(f_t, idx);
+        dst.u = gather(f_u, idx);
+        dst.v = gather(f_v, idx);
+    }
+
+    return hits_count;
+}
+
+namespace Ray {
+namespace NS {
+// SIMD form of Ref::resolve_mix_chain: resolves Mix-rooted hits to their leaf material + chain weight.
+// The prologue reproduces exactly the surface data the old runtime walk consumed (N for the Fresnel RR,
+// uvs + lambda for the mip sample), so the picks stay bit-identical. mix_lanes selects the walking lanes.
+template <int S>
+static void resolve_mix_chain(const hit_data_t<S> &inter, const ray_data_t<S> &ray, const scene_data_t &sc,
+                              const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                              const uint32_t rand_seed, const int iteration, const ivec<S> &is_backfacing,
+                              const ivec<S> &tri_index, ivec<S> mix_lanes, ivec<S> &mat_index, ivec<S> &mat_type,
+                              fvec<S> &mix_weight) {
+    static const int MatDWORDStride = int(sizeof(material_t) / sizeof(int));
+    const ivec<S> mix_rooted = mix_lanes;
+
+    const fvec<S> *I = ray.d;
+
+    const ivec<S> safe_tri_index = select(mix_lanes, tri_index, ivec<S>{0});
+    const ivec<S> vtx_indices[3] = {gather(reinterpret_cast<const int *>(sc.vtx_indices + 0), safe_tri_index * 3),
+                                    gather(reinterpret_cast<const int *>(sc.vtx_indices + 1), safe_tri_index * 3),
+                                    gather(reinterpret_cast<const int *>(sc.vtx_indices + 2), safe_tri_index * 3)};
+
+    const fvec<S> w = 1.0f - inter.u - inter.v;
+
+    fvec<S> p1[3], p2[3], p3[3], P_ls[3];
+    { // Fetch vertex positions
+        const float *vtx_positions = &sc.vertices[0].p[0];
+        const int VtxPositionsStride = sizeof(vertex_t) / sizeof(float);
+
+        UNROLLED_FOR(i, 3, {
+            p1[i] = gather(vtx_positions + i, vtx_indices[0] * VtxPositionsStride);
+            p2[i] = gather(vtx_positions + i, vtx_indices[1] * VtxPositionsStride);
+            p3[i] = gather(vtx_positions + i, vtx_indices[2] * VtxPositionsStride);
+
+            P_ls[i] = p1[i] * w + p2[i] * inter.u + p3[i] * inter.v;
+        })
+    }
+
+    fvec<S> N[3], B[3], T[3], plane_N[3], uvs[2];
+    FetchVertexAttribute3(&sc.vertices[0].n[0], vtx_indices, inter.u, inter.v, w, N);
+    safe_normalize(N);
+
+    fvec<S> u1[2], u2[2], u3[2];
+    { // Fetch vertex uvs
+        const float *vtx_uvs = &sc.vertices[0].t[0];
+        const int VtxUVStride = sizeof(vertex_t) / sizeof(float);
+
+        UNROLLED_FOR(i, 2, {
+            u1[i] = gather(vtx_uvs + i, vtx_indices[0] * VtxUVStride);
+            u2[i] = gather(vtx_uvs + i, vtx_indices[1] * VtxUVStride);
+            u3[i] = gather(vtx_uvs + i, vtx_indices[2] * VtxUVStride);
+
+            uvs[i] = u1[i] * w + u2[i] * inter.u + u3[i] * inter.v;
+        })
+    }
+
+    { // calc planar normal
+        fvec<S> e21[3], e31[3];
+        UNROLLED_FOR(i, 3, {
+            e21[i] = p2[i] - p1[i];
+            e31[i] = p3[i] - p1[i];
+        })
+        cross(e21, e31, plane_N);
+    }
+    const fvec<S> pa = normalize(plane_N);
+
+    FetchVertexAttribute3(&sc.vertices[0].b[0], vtx_indices, inter.u, inter.v, w, B);
+    cross(B, N, T);
+
+    UNROLLED_FOR(i, 3, {
+        where(is_backfacing, plane_N[i]) = -plane_N[i];
+        where(is_backfacing, N[i]) = -N[i];
+        where(is_backfacing, B[i]) = -B[i];
+        where(is_backfacing, T[i]) = -T[i];
+    })
+
+    fvec<S> tangent[3] = {-P_ls[2], {0.0f}, P_ls[0]};
+
+    const ivec<S> obj_index = select(mix_lanes, inter.obj_index, ivec<S>{0});
+    fvec<S> transform[16], ro_ls[3] = {ray.o[0], ray.o[1], ray.o[2]};
+    FetchTransformAndRecalcBasis(sc.mesh_instances, obj_index, P_ls, plane_N, N, B, T, tangent, ro_ls, transform);
+
+    safe_normalize(plane_N);
+    safe_normalize(N);
+    safe_normalize(B);
+    safe_normalize(T);
+
+    const fvec<S> ta = abs((u2[0] - u1[0]) * (u3[1] - u1[1]) - (u3[0] - u1[0]) * (u2[1] - u1[1]));
+
+    const fvec<S> cone_width = ray.cone_width + ray.cone_spread * inter.t;
+
+    fvec<S> lambda = 0.5f * fast_log2(ta / pa);
+    lambda += fast_log2(cone_width);
+
+    const fvec<S> ext_ior = peek_ior_stack(ray.ior, is_backfacing);
+
+    const ivec<S> diff_depth = get_diff_depth(ray.depth), spec_depth = get_spec_depth(ray.depth),
+                  refr_depth = get_refr_depth(ray.depth), transp_depth = get_transp_depth(ray.depth);
+    const ivec<S> total_depth = diff_depth + spec_depth + refr_depth;
+    const auto rand_dim = uvec<S>(RAND_DIM_BASE_COUNT + (total_depth + transp_depth) * RAND_DIM_BOUNCE_COUNT);
+    const uvec<S> rand_hash = hash_combine(hash(ray.xy), rand_seed);
+
+    const std::array<fvec<S>, 2> tex_rand =
+        get_scrambled_2d_rand(rand_dim + RAND_DIM_TEX, rand_hash, iteration - 1, rand_seq);
+    fvec<S> chain_rand =
+        get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_MIX_PICK), rand_hash, iteration - 1, rand_seq)[0];
+
+    // resolve mix material
+    while (mix_lanes.not_all_zeros()) {
+        const float *mix_values = &sc.materials[0].strength;
+        fvec<S> mix_val = gather(mix_values, mat_index * MatDWORDStride);
+
+        const int *base_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[BASE_TEXTURE]);
+        const ivec<S> base_texture = gather(base_textures, mat_index * MatDWORDStride);
+
+        const ivec<S> has_texture = (base_texture != -1) & mix_lanes;
+        if (has_texture.not_all_zeros()) {
+            ivec<S> ray_queue[S];
+            ray_queue[0] = has_texture;
+
+            int index = 0, num = 1;
+            while (index != num) {
+                const long mask = ray_queue[index].movemask();
+                const uint32_t first_t = base_texture[GetFirstBit(mask)];
+
+                const ivec<S> same_t = (base_texture == first_t);
+                const ivec<S> diff_t = and_not(same_t, ray_queue[index]);
+
+                if (diff_t.not_all_zeros()) {
+                    ray_queue[index] &= same_t;
+                    ray_queue[num++] = diff_t;
+                }
+
+                const fvec<S> base_lod = get_texture_lod(textures, first_t, lambda, ray_queue[index]);
+
+                fvec<S> tex_color[4] = {};
+                SampleBilinear(textures, first_t, uvs, ivec<S>(base_lod), tex_rand.data(), ray_queue[index], tex_color);
+                if (first_t & TEX_YCOCG_BIT) {
+                    YCoCg_to_RGB(tex_color, tex_color);
+                }
+                if (first_t & TEX_SRGB_BIT) {
+                    srgb_to_linear(tex_color, tex_color);
+                }
+
+                where(ray_queue[index], mix_val) *= tex_color[0];
+
+                ++index;
+            }
+        }
+
+        const float *iors = &sc.materials[0].ior;
+
+        const fvec<S> ior = gather(iors, mat_index * MatDWORDStride);
+
+        const fvec<S> eta = select(is_backfacing, ext_ior / max(ior, FLT_EPS), ior / max(ext_ior, FLT_EPS));
+        const fvec<S> RR = select(ior != 0.0f, fresnel_dielectric_cos(dot3(I, N), eta), fvec<S>{1.0f});
+
+        mix_val *= saturate(RR);
+
+        const ivec<S> use_mat1 = simd_cast(chain_rand > mix_val) & mix_lanes;
+        const ivec<S> use_mat2 = ~use_mat1 & mix_lanes;
+
+        const int *all_mat_flags = reinterpret_cast<const int *>(&sc.materials[0].flags);
+        const ivec<S> is_add = (gather(all_mat_flags, mat_index * MatDWORDStride) & MAT_FLAG_MIX_ADD) != 0;
+
+        const int *all_mat_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[0]);
+        const ivec<S> mat1_index = gather(&all_mat_textures[MIX_MAT1], mat_index * MatDWORDStride);
+        const ivec<S> mat2_index = gather(&all_mat_textures[MIX_MAT2], mat_index * MatDWORDStride);
+
+        where(is_add & use_mat1, mix_weight) = mix_weight / max(1.0f - mix_val, FLT_EPS);
+        where(use_mat1, mat_index) = mat1_index;
+        where(use_mat1, chain_rand) = (chain_rand - mix_val) / max(1.0f - mix_val, FLT_EPS);
+
+        where(is_add & use_mat2, mix_weight) = mix_weight / max(mix_val, FLT_EPS);
+        where(use_mat2, mat_index) = mat2_index;
+        where(use_mat2, chain_rand) = chain_rand / max(mix_val, FLT_EPS);
+
+        mat_type = gather(reinterpret_cast<const int *>(sc.material_buckets.data()), mat_index) & 0xff;
+        mix_lanes = mix_rooted & (mat_type == int(eShadingNode::Mix));
+    }
+}
+} // namespace NS
+} // namespace Ray
+
+// Bucket key per lane: static scene data (tri_materials + material type) plus the chain-aware Mix
+// resolution, the SIMD form of Ref::get_hit_bucket: a Mix-rooted hit resolves to its leaf bucket here,
+// so the shade bodies never see a Mix and never walk the chain.
+template <int S>
+void Ray::NS::ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
+                                eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                                const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                                const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
+                                float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+    // the Update pass runs no deferred-sky range, so its misses must key as the inline env path
+    const ivec<S> defer_gate = cache_mode != eSpatialCacheMode::Update ? ivec<S>{-1} : ivec<S>{0};
+
+    for (int i = 0; i < int(rays.size()); i++) {
+        const ray_data_t<S> &ray = rays[i];
+        const hit_data_t<S> &inter = inters[i];
+
+        const ivec<S> is_live_lane = (ray.mask != 0);
+        const ivec<S> is_backfacing = (inter.prim_index < 0);
+
+        // sky and area-light lanes need no scene tables: an empty scene can have null tri_materials
+        const ivec<S> is_surface = simd_cast(inter.v >= 0.0f);
+        const ivec<S> is_geom_hit = is_surface & (inter.obj_index >= 0) & is_live_lane;
+        const ivec<S> sky_bucket = select(simd_cast(ray.cone_spread < sc.env.sky_map_spread_angle) & defer_gate,
+                                          ivec<S>{BUCKET_SKY_DEFERRED}, ivec<S>{BUCKET_SKY_SIMPLE});
+        ivec<S> bucket = select(is_surface, ivec<S>{BUCKET_AREA_LIGHT}, sky_bucket);
+        ivec<S> mat_index = ivec<S>{0};
+        fvec<S> mix_weight = 1.0f;
+
+        if (!is_geom_hit.all_zeros()) {
+            // mask-off and non-triangle lanes carry a prim_index that is not a triangle index
+            const ivec<S> tri_index = select(is_backfacing, -inter.prim_index - 1, inter.prim_index);
+            const ivec<S> safe_tri_index = select(is_geom_hit, tri_index, ivec<S>{0});
+
+            const ivec<S> packed_mi = gather(reinterpret_cast<const int *>(sc.tri_materials), safe_tri_index);
+            const ivec<S> no_back_mi = ((packed_mi >> 16) & 0xffff) == 0xffff;
+
+            where(~is_backfacing, mat_index) = packed_mi & 0xffff;
+            where(is_backfacing, mat_index) = packed_mi >> 16;
+            mat_index &= ivec<S>((MATERIAL_INDEX_BITS << 16) | MATERIAL_INDEX_BITS);
+            where(is_backfacing & no_back_mi, mat_index) = 0; // the 0xffff marker is not a material index
+
+            ivec<S> mat_type = gather(reinterpret_cast<const int *>(sc.material_buckets.data()), mat_index) & 0xff;
+#ifndef NDEBUG
+            // the LUT is indexed straight from tri_materials, so a bad index is an out-of-range gather
+            assert((((mat_index < 0) | (mat_index >= int(sc.material_buckets.size()))) & is_geom_hit).all_zeros());
+#endif
+            // precedence mirrors Ref::get_hit_bucket: material type, then the no-back-material void
+            where(is_geom_hit, bucket) = mat_type;
+            where(is_geom_hit & is_backfacing & no_back_mi, bucket) = ivec<S>{BUCKET_VOID};
+
+            // chain-aware key: a Mix-rooted hit resolves to its leaf bucket + chain weight right here
+            const ivec<S> mix_rooted = is_geom_hit & ~no_back_mi & (mat_type == int(eShadingNode::Mix));
+            if (mix_rooted.not_all_zeros()) {
+                resolve_mix_chain<S>(inter, ray, sc, textures, rand_seq, rand_seed, iteration, is_backfacing, tri_index,
+                                     mix_rooted, mat_index, mat_type, mix_weight);
+                where(mix_rooted, bucket) = mat_type;
+            }
+        }
+
+        for (int lane = 0; lane < S; ++lane) {
+            // mask-off lanes must not key as sky: they are dropped, not shaded
+            if (!ray.mask[lane]) {
+                out_keys[i * S + lane] = uint32_t(BUCKET_NONE) << BUCKET_KEY_SHIFT;
+                continue;
+            }
+            const int b = bucket[lane];
+            assert(b >= 0 && b < NUM_SHADING_BUCKETS);
+            out_keys[i * S + lane] =
+                (uint32_t(b) << BUCKET_KEY_SHIFT) | (uint32_t(mat_index[lane]) & MATERIAL_INDEX_BITS);
+            out_mix_weights[i * S + lane] = mix_weight[lane];
+            out_counts[b]++;
+        }
+    }
 }
 
 template <int S>
@@ -8597,14 +8947,15 @@ void Ray::NS::Sample_PrincipledNode(const pass_settings_t &ps, const ray_data_t<
     }
 }
 
-template <int S>
+template <int S, int Bucket>
 void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], const eSpatialCacheMode cache_mode,
                            const uint32_t rand_seq[], const uint32_t rand_seed, const int iteration,
-                           const hit_data_t<S> &inter, const ray_data_t<S> &ray, const uint32_t ray_index,
+                           const hit_data_t<S> &inter, const ray_data_t<S> &ray,
+                           [[maybe_unused]] const uint32_t ray_index, const uint32_t mat_indices[], const float mws[],
                            const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], fvec<S> out_rgba[4],
                            ray_data_t<S> out_secondary_rays[], int *out_secondary_rays_count,
-                           shadow_ray_t<S> out_shadow_rays[], int *out_shadow_rays_count, uint32_t out_def_sky[],
-                           int *out_def_sky_count, fvec<S> out_base_color[4], fvec<S> out_depth_normals[4]) {
+                           shadow_ray_t<S> out_shadow_rays[], int *out_shadow_rays_count, fvec<S> out_base_color[4],
+                           fvec<S> out_depth_normals[4]) {
     out_rgba[0] = out_rgba[1] = out_rgba[2] = {0.0f};
     out_rgba[3] = {1.0f};
 
@@ -8623,34 +8974,11 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     const std::array<fvec<S>, 2> tex_rand =
         get_scrambled_2d_rand(rand_dim + RAND_DIM_TEX, rand_hash, iteration - 1, rand_seq);
 
-    ivec<S> ino_hit = simd_cast(inter.v < 0.0f);
-    const ivec<S> deferred_sky_mask = ray.mask & ino_hit & simd_cast(ray.cone_spread < sc.env.sky_map_spread_angle);
-    if (out_def_sky && deferred_sky_mask.not_all_zeros()) {
-        out_def_sky[(*out_def_sky_count)++] = ray_index;
-        ino_hit &= ~deferred_sky_mask;
-    }
-    if (ino_hit.not_all_zeros()) {
-        fvec<S> env_col[4] = {{1.0f}, {1.0f}, {1.0f}, {1.0f}};
-        const fvec<S> pdf_factor = select(total_depth < ps.max_total_depth,
-#if USE_HIERARCHICAL_NEE
-                                          1.0f / select(inter.u > 0.0f, inter.u, fvec<S>{FLT_EPS}),
-#else
-                                          float(sc.li_indices.size()),
-#endif
-                                          fvec<S>{-1.0f});
-        Evaluate_EnvColor(ray, ino_hit, sc.env, *static_cast<const Cpu::TexStorageRGBA *>(textures[0]), pdf_factor,
-                          tex_rand.data(), env_col);
-        if (cache_mode != eSpatialCacheMode::Update) {
-            UNROLLED_FOR(i, 3, { env_col[i] = ray.c[i] * env_col[i]; })
-        }
+    // the chain selection weight from the key: 1.0 unless this lane's root material was a Mix
+    const fvec<S> mw = fvec<S>(reinterpret_cast<const float *>(mws));
 
-        const fvec<S> sum = env_col[0] + env_col[1] + env_col[2];
-        UNROLLED_FOR(i, 3, {
-            where(sum > limits[0], env_col[i]) = (env_col[i] * limits[0]) / max(sum, FLT_EPS);
-            where(ino_hit, out_rgba[i]) = env_col[i];
-        })
-        where(ino_hit, out_rgba[3]) = env_col[3];
-    }
+    // a material-bucket range holds misses only in its pad lanes (mask 0), whose radiance is never stored
+    assert((simd_cast(inter.v < 0.0f) & ray.mask).all_zeros());
 
     ivec<S> is_active_lane = simd_cast(inter.v >= 0.0f);
     if (is_active_lane.all_zeros()) {
@@ -8662,35 +8990,36 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     surface_t<S> surf;
     UNROLLED_FOR(i, 3, { where(inter.v >= 0.0f, surf.P[i]) = fmadd(inter.t, ray.d[i], ray.o[i]); })
 
-    const ivec<S> is_light_hit = is_active_lane & (inter.obj_index < 0); // Area light intersection
-    if (is_light_hit.not_all_zeros()) {
-        fvec<S> light_col[3] = {};
-        Evaluate_LightColor(surf.P, ray, is_light_hit, inter, sc.env, sc.lights, uint32_t(sc.li_indices.size()),
-                            *static_cast<const Cpu::TexStorageRGBA *>(textures[0]), tex_rand.data(), light_col);
-        if (cache_mode != eSpatialCacheMode::Update) {
-            UNROLLED_FOR(i, 3, { light_col[i] = ray.c[i] * light_col[i]; })
-        }
-
-        const fvec<S> sum = light_col[0] + light_col[1] + light_col[2];
-        UNROLLED_FOR(i, 3, {
-            where(sum > limits[0], light_col[i]) = (light_col[i] * limits[0]) / max(sum, FLT_EPS);
-            where(is_light_hit, out_rgba[i]) = light_col[i];
-        })
-        where(is_light_hit, out_rgba[3]) = 1.0f;
-
-        is_active_lane &= ~is_light_hit;
-    }
-
-    if (is_active_lane.all_zeros()) {
-        return;
-    }
+    assert((is_active_lane & (inter.obj_index < 0) & ray.mask).all_zeros());
 
     const ivec<S> is_backfacing = (inter.prim_index < 0);
     const ivec<S> tri_index = select(is_backfacing, -inter.prim_index - 1, inter.prim_index);
 
     const ivec<S> obj_index = select(is_active_lane, inter.obj_index, ivec<S>{0});
 
-    ivec<S> mat_index = gather(reinterpret_cast<const int *>(sc.tri_materials), tri_index);
+    // an active lane is a real geometry hit, so a reached body has a non-empty material table
+    // (pad lanes key mat 0, valid whenever any active lane exists)
+    assert(sc.materials.data() != nullptr);
+
+    // the key pass resolved front/back, the void case and the Mix chain, so no tri_materials walk here
+    const ivec<S> mat_index = ivec<S>(reinterpret_cast<const int *>(mat_indices));
+#ifndef NDEBUG
+    // a key/shade disagreement silently shades another material, so re-derive the static index and compare;
+    // Mix-rooted lanes carry the chain-resolved index, so only their resolved type is checked
+    ivec<S> key_mi = gather(reinterpret_cast<const int *>(sc.tri_materials), tri_index);
+    where(~is_active_lane, key_mi) = 0;
+    where(~is_backfacing, key_mi) = key_mi & MATERIAL_INDEX_BITS;
+    where(is_backfacing, key_mi) = key_mi >> 16;
+    key_mi &= MATERIAL_INDEX_BITS;
+    const ivec<S> key_type =
+        gather(reinterpret_cast<const int *>(&sc.materials[0].type), key_mi * (sizeof(material_t) / sizeof(int))) &
+        0xff;
+    assert(((key_mi != mat_index) & is_active_lane & ray.mask & (key_type != int(eShadingNode::Mix))).all_zeros());
+    const ivec<S> mat_type =
+        gather(reinterpret_cast<const int *>(&sc.materials[0].type), mat_index * (sizeof(material_t) / sizeof(int))) &
+        0xff;
+    assert(((mat_type != Bucket) & is_active_lane & ray.mask).all_zeros());
+#endif
 
     const ivec<S> vtx_indices[3] = {gather(reinterpret_cast<const int *>(sc.vtx_indices + 0), tri_index * 3),
                                     gather(reinterpret_cast<const int *>(sc.vtx_indices + 1), tri_index * 3),
@@ -8742,22 +9071,6 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     FetchVertexAttribute3(&sc.vertices[0].b[0], vtx_indices, inter.u, inter.v, w, surf.B);
     cross(surf.B, surf.N, surf.T);
 
-    { // return black for non-existing backfacing material
-        ivec<S> no_back_mi = (mat_index >> 16) == 0xffff;
-        no_back_mi &= is_backfacing & is_active_lane;
-        UNROLLED_FOR(i, 4, { where(no_back_mi, out_rgba[i]) = 0.0f; })
-        is_active_lane &= ~no_back_mi;
-    }
-
-    if (is_active_lane.all_zeros()) {
-        return;
-    }
-
-    where(~is_active_lane, mat_index) = 0;                 // avoid invalid accesses
-    where(~is_backfacing, mat_index) = mat_index & 0xffff; // use front material index
-    where(is_backfacing, mat_index) = mat_index >> 16;     // use back material index
-    mat_index &= ivec<S>((MATERIAL_INDEX_BITS << 16) | MATERIAL_INDEX_BITS);
-
     UNROLLED_FOR(i, 3, {
         where(is_backfacing, surf.plane_N[i]) = -surf.plane_N[i];
         where(is_backfacing, surf.N[i]) = -surf.N[i];
@@ -8794,94 +9107,8 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 
     const fvec<S> ext_ior = peek_ior_stack(ray.ior, is_backfacing);
 
-    ivec<S> mat_type =
-        gather(reinterpret_cast<const int *>(&sc.materials[0].type), mat_index * sizeof(material_t) / sizeof(int)) &
-        0xff;
-
     const std::array<fvec<S>, 2> mix_term_rand =
         get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_BSDF_PICK), rand_hash, iteration - 1, rand_seq);
-
-    fvec<S> chain_rand =
-        get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_MIX_PICK), rand_hash, iteration - 1, rand_seq)[0];
-    fvec<S> mix_weight = 1.0f;
-
-    // resolve mix material
-    ivec<S> is_mix_mat = (mat_type == int(eShadingNode::Mix));
-    while (is_mix_mat.not_all_zeros()) {
-        const float *mix_values = &sc.materials[0].strength;
-        fvec<S> mix_val = gather(mix_values, mat_index * MatDWORDStride);
-
-        const int *base_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[BASE_TEXTURE]);
-        const ivec<S> base_texture = gather(base_textures, mat_index * MatDWORDStride);
-
-        const ivec<S> has_texture = (base_texture != -1) & is_active_lane;
-        if (has_texture.not_all_zeros()) {
-            ivec<S> ray_queue[S];
-            ray_queue[0] = has_texture;
-
-            int index = 0, num = 1;
-            while (index != num) {
-                const long mask = ray_queue[index].movemask();
-                const uint32_t first_t = base_texture[GetFirstBit(mask)];
-
-                const ivec<S> same_t = (base_texture == first_t);
-                const ivec<S> diff_t = and_not(same_t, ray_queue[index]);
-
-                if (diff_t.not_all_zeros()) {
-                    ray_queue[index] &= same_t;
-                    ray_queue[num++] = diff_t;
-                }
-
-                const fvec<S> base_lod = get_texture_lod(textures, first_t, lambda, ray_queue[index]);
-
-                fvec<S> tex_color[4] = {};
-                SampleBilinear(textures, first_t, surf.uvs, ivec<S>(base_lod), tex_rand.data(), ray_queue[index],
-                               tex_color);
-                if (first_t & TEX_YCOCG_BIT) {
-                    YCoCg_to_RGB(tex_color, tex_color);
-                }
-                if (first_t & TEX_SRGB_BIT) {
-                    srgb_to_linear(tex_color, tex_color);
-                }
-
-                where(ray_queue[index], mix_val) *= tex_color[0];
-
-                ++index;
-            }
-        }
-
-        const float *iors = &sc.materials[0].ior;
-
-        const fvec<S> ior = gather(iors, mat_index * MatDWORDStride);
-
-        const fvec<S> eta = select(is_backfacing, ext_ior / max(ior, FLT_EPS), ior / max(ext_ior, FLT_EPS));
-        const fvec<S> RR = select(ior != 0.0f, fresnel_dielectric_cos(dot3(I, surf.N), eta), fvec<S>{1.0f});
-
-        mix_val *= saturate(RR);
-
-        const ivec<S> use_mat1 = simd_cast(chain_rand > mix_val) & is_mix_mat;
-        const ivec<S> use_mat2 = ~use_mat1 & is_mix_mat;
-
-        const int *all_mat_flags = reinterpret_cast<const int *>(&sc.materials[0].flags);
-        const ivec<S> is_add = (gather(all_mat_flags, mat_index * MatDWORDStride) & MAT_FLAG_MIX_ADD) != 0;
-
-        const int *all_mat_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[0]);
-        const ivec<S> mat1_index = gather(&all_mat_textures[MIX_MAT1], mat_index * MatDWORDStride);
-        const ivec<S> mat2_index = gather(&all_mat_textures[MIX_MAT2], mat_index * MatDWORDStride);
-
-        where(is_add & use_mat1, mix_weight) = mix_weight / max(1.0f - mix_val, FLT_EPS);
-        where(use_mat1, mat_index) = mat1_index;
-        where(use_mat1, chain_rand) = (chain_rand - mix_val) / max(1.0f - mix_val, FLT_EPS);
-
-        where(is_add & use_mat2, mix_weight) = mix_weight / max(mix_val, FLT_EPS);
-        where(use_mat2, mat_index) = mat2_index;
-        where(use_mat2, chain_rand) = chain_rand / max(mix_val, FLT_EPS);
-
-        mat_type =
-            gather(reinterpret_cast<const int *>(&sc.materials[0].type), mat_index * sizeof(material_t) / sizeof(int)) &
-            0xff;
-        is_mix_mat = (mat_type == int(eShadingNode::Mix));
-    }
 
     { // apply normal map
         const int *norm_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[NORMALS_TEXTURE]);
@@ -8962,7 +9189,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     cross(surf.N, surf.B, surf.T);
 #endif
 
-    if (cache_mode == eSpatialCacheMode::Query) {
+    if (cache_mode == eSpatialCacheMode::Query && Bucket != int(eShadingNode::Emissive)) {
         const std::array<fvec<S>, 2> cache_rand =
             get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_CACHE), rand_hash, iteration - 1, rand_seq);
 
@@ -8972,7 +9199,6 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
         ivec<S> use_cache = simd_cast(cone_width > mix(fvec<S>{1.0f}, fvec<S>{1.5f}, cache_rand[0]) * voxel_size);
         use_cache &= simd_cast(inter.t > mix(fvec<S>{1.0f}, fvec<S>{2.0f}, cache_rand[1]) * voxel_size);
         use_cache &= is_active_lane;
-        use_cache &= (mat_type != int(eShadingNode::Emissive));
         if (use_cache.not_all_zeros()) {
             for (int i = 0; i < S; ++i) {
                 if (use_cache[i] == 0) {
@@ -8991,8 +9217,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                     if (unpacked.sample_count > RAD_CACHE_SAMPLE_COUNT_THRESHOLD) {
                         fvec4 color = fvec4{unpacked.radiance[0], unpacked.radiance[1], unpacked.radiance[2], 0.0f};
                         color /= sc.spatial_cache_grid.exposure;
-                        color *= fvec4{ray.c[0][i] * mix_weight[i], ray.c[1][i] * mix_weight[i],
-                                       ray.c[2][i] * mix_weight[i], 0.0f};
+                        color *= fvec4{ray.c[0][i] * mw[i], ray.c[1][i] * mw[i], ray.c[2][i] * mw[i], 0.0f};
 
                         out_rgba[0].set(i, color[0]);
                         out_rgba[1].set(i, color[1]);
@@ -9011,22 +9236,29 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     }
 
     // refractive/Principled-transmissive events legitimately sample behind-surface lights; cull off there
-    const int *transmission_unorms = reinterpret_cast<const int *>(&sc.materials[0].transmission_unorm);
-    const ivec<S> refractive_mat = (mat_type == int(eShadingNode::Refractive)) |
-                                   (mat_type == int(eShadingNode::Principled) &
-                                    ((gather(transmission_unorms, mat_index * MatDWORDStride) & 0xffff) != 0));
-    const uvec<S> ray_n_oct = encode_n_oct<S>(surf.N) & uvec<S>(~refractive_mat);
+    uvec<S> ray_n_oct;
+    if constexpr (Bucket == int(eShadingNode::Refractive)) {
+        ray_n_oct = 0u;
+    } else if constexpr (Bucket == int(eShadingNode::Principled)) {
+        const int *transmission_unorms = reinterpret_cast<const int *>(&sc.materials[0].transmission_unorm);
+        const ivec<S> refractive_mat = (gather(transmission_unorms, mat_index * MatDWORDStride) & 0xffff) != 0;
+        ray_n_oct = encode_n_oct<S>(surf.N) & uvec<S>(~refractive_mat);
+    } else {
+        ray_n_oct = encode_n_oct<S>(surf.N);
+    }
 
 #if USE_NEE
     light_sample_t<S> ls;
-    if (!sc.light_cwnodes.empty()) {
-        const fvec<S> rand_pick_light =
-            get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT_PICK, rand_hash, iteration - 1, rand_seq)[0];
-        const std::array<fvec<S>, 2> rand_light_uv =
-            get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT, rand_hash, iteration - 1, rand_seq);
+    if constexpr (Bucket != int(eShadingNode::Emissive)) {
+        if (!sc.light_cwnodes.empty()) {
+            const fvec<S> rand_pick_light =
+                get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT_PICK, rand_hash, iteration - 1, rand_seq)[0];
+            const std::array<fvec<S>, 2> rand_light_uv =
+                get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT, rand_hash, iteration - 1, rand_seq);
 
-        SampleLightSource(surf.P, surf.T, surf.B, surf.N, ray_n_oct, sc, textures, rand_pick_light,
-                          rand_light_uv.data(), tex_rand.data(), is_active_lane, ls);
+            SampleLightSource(surf.P, surf.T, surf.B, surf.N, ray_n_oct, sc, textures, rand_pick_light,
+                              rand_light_uv.data(), tex_rand.data(), is_active_lane, ls);
+        }
     }
     const fvec<S> N_dot_L = dot3(surf.N, ls.L);
 #endif
@@ -9121,7 +9353,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
             }
         }
     }
-    if (cache_mode == eSpatialCacheMode::Update) {
+    if (cache_mode == eSpatialCacheMode::Update && Bucket != int(eShadingNode::Diffuse)) {
         roughness = max(roughness, RAD_CACHE_MIN_ROUGHNESS);
     }
 
@@ -9181,7 +9413,10 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
             lanes_processed |= ray_queue[index];
 
             const material_t *mat = &sc.materials[first_mi];
-            if (mat->type == eShadingNode::Diffuse) {
+
+            assert(int(mat->type) == Bucket);
+            // arms selected by the compile-time bucket: the shape a -DBUCKET= permutation compiles to
+            if constexpr (Bucket == int(eShadingNode::Diffuse)) {
 #if USE_NEE
                 const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_DIFFUSE_BIT) != 0) &
                                            simd_cast(N_dot_L > 0.0f) & ray_queue[index];
@@ -9198,7 +9433,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                     assert((secondary_mask & gen_ray).all_zeros());
                     secondary_mask |= gen_ray;
                 }
-            } else if (mat->type == eShadingNode::Glossy) {
+            } else if constexpr (Bucket == int(eShadingNode::Glossy)) {
                 // single specular closure: write-vs-defer blend from its diffuse share alone
                 where(ray_queue[index], feature_w) =
                     smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
@@ -9220,7 +9455,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                     assert((secondary_mask & gen_ray).all_zeros());
                     secondary_mask |= gen_ray;
                 }
-            } else if (mat->type == eShadingNode::Refractive) {
+            } else if constexpr (Bucket == int(eShadingNode::Refractive)) {
                 where(ray_queue[index], feature_w) =
                     smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
 #if USE_NEE
@@ -9242,7 +9477,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                     assert((secondary_mask & gen_ray).all_zeros());
                     secondary_mask |= gen_ray;
                 }
-            } else if (mat->type == eShadingNode::Emissive) {
+            } else if constexpr (Bucket == int(eShadingNode::Emissive)) {
                 fvec<S> mis_weight = 1.0f;
 #if USE_NEE
                 if ((ray.depth & 0x00ffffff).not_all_zeros() && (mat->flags & MAT_FLAG_IMP_SAMPLE)) {
@@ -9280,7 +9515,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                 }
 #endif // USE_NEE
                 UNROLLED_FOR(i, 3, { where(ray_queue[index], col[i]) += mis_weight * mat->strength * base_color[i]; })
-            } else if (mat->type == eShadingNode::Principled) {
+            } else if constexpr (Bucket == int(eShadingNode::Principled)) {
                 fvec<S> metallic = unpack_unorm_16(mat->metallic_unorm);
                 if (mat->textures[METALLIC_TEXTURE] != 0xffffffff) {
                     const uint32_t metallic_tex = mat->textures[METALLIC_TEXTURE];
@@ -9394,9 +9629,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
                 Sample_PrincipledNode(ps, ray, ray_queue[index], surf, lobe_weights, diff, spec, coat, trans, metallic,
                                       transmission, rand_uv.data(), mix_term_rand[0], regularize_alpha, secondary_mask,
                                       new_ray);
-            } /*else if (mat->type == TransparentNode) {
-                assert(false);
-            }*/
+            } // TransparentNode has no arm
 
             ++index;
         }
@@ -9440,7 +9673,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 #endif
 
     if (cache_mode != eSpatialCacheMode::Update) {
-        UNROLLED_FOR(i, 3, { new_ray.c[i] *= ray.c[i] * mix_weight; })
+        UNROLLED_FOR(i, 3, { new_ray.c[i] *= ray.c[i] * mw; })
     }
     const fvec<S> lum = max(new_ray.c[0], max(new_ray.c[1], new_ray.c[2]));
     const fvec<S> &p = mix_term_rand[1];
@@ -9463,7 +9696,7 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 #if USE_NEE
     if (shadow_mask.not_all_zeros()) {
         if (cache_mode != eSpatialCacheMode::Update) {
-            UNROLLED_FOR(i, 3, { sh_r.c[i] *= ray.c[i] * mix_weight; })
+            UNROLLED_FOR(i, 3, { sh_r.c[i] *= ray.c[i] * mw; })
         }
         // actual ray direction accouning for bias from both ends
         fvec<S> to_light[3];
@@ -9480,10 +9713,10 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 #endif
 
     if (cache_mode != eSpatialCacheMode::Update) {
-        UNROLLED_FOR(i, 3, { where(is_active_lane, col[i]) *= ray.c[i] * mix_weight; })
+        UNROLLED_FOR(i, 3, { where(is_active_lane, col[i]) *= ray.c[i] * mw; })
     } else {
         // the cache store excludes throughput, so it keeps the chain selection weight explicitly
-        UNROLLED_FOR(i, 3, { where(is_active_lane, col[i]) *= mix_weight; })
+        UNROLLED_FOR(i, 3, { where(is_active_lane, col[i]) *= mw; })
     }
 
     const fvec<S> sum = col[0] + col[1] + col[2];
@@ -9494,14 +9727,109 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     where(is_active_lane, out_rgba[3]) = 1.0f;
 }
 
+// SKY_SIMPLE: wide-cone miss, the inline env path.
 template <int S>
-void Ray::NS::ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
-                           const uint32_t rand_seq[], const uint32_t rand_seed, const int iteration,
-                           const eSpatialCacheMode cache_mode, const scene_data_t &sc,
-                           const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
-                           int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count,
-                           uint32_t *out_def_sky, int *out_def_sky_count, int img_w, float mix_factor,
-                           color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normals) {
+void Ray::NS::ShadeSkySimpleSample(const pass_settings_t &ps, const float limits[2], const eSpatialCacheMode cache_mode,
+                                   const hit_data_t<S> &inter, const ray_data_t<S> &ray, const uint32_t rand_seq[],
+                                   const uint32_t rand_seed, const int iteration, const scene_data_t &sc,
+                                   const Cpu::TexStorageBase *const textures[], fvec<S> out_rgba[4]) {
+    out_rgba[0] = out_rgba[1] = out_rgba[2] = {0.0f};
+    out_rgba[3] = {1.0f};
+
+    const uvec<S> px_hash = hash(ray.xy);
+    const uvec<S> rand_hash = hash_combine(px_hash, rand_seed);
+
+    const ivec<S> diff_depth = get_diff_depth(ray.depth), spec_depth = get_spec_depth(ray.depth),
+                  refr_depth = get_refr_depth(ray.depth), transp_depth = get_transp_depth(ray.depth);
+    const ivec<S> total_depth = diff_depth + spec_depth + refr_depth;
+    const auto rand_dim = uvec<S>(RAND_DIM_BASE_COUNT + (total_depth + transp_depth) * RAND_DIM_BOUNCE_COUNT);
+
+    const std::array<fvec<S>, 2> tex_rand =
+        get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_TEX), rand_hash, iteration - 1, rand_seq);
+
+    assert((simd_cast(inter.v < 0.0f) & ray.mask).not_all_zeros());
+    const ivec<S> ino_hit = simd_cast(inter.v < 0.0f);
+    const fvec<S> pdf_factor = select(total_depth < ps.max_total_depth,
+#if USE_HIERARCHICAL_NEE
+                                      1.0f / select(inter.u > 0.0f, inter.u, fvec<S>{FLT_EPS}),
+#else
+                                      float(sc.li_indices.size()),
+#endif
+                                      fvec<S>{-1.0f});
+
+    fvec<S> env_col[4] = {{1.0f}, {1.0f}, {1.0f}, {1.0f}};
+    Evaluate_EnvColor(ray, ino_hit, sc.env, *static_cast<const Cpu::TexStorageRGBA *>(textures[0]), pdf_factor,
+                      tex_rand.data(), env_col);
+    if (cache_mode != eSpatialCacheMode::Update) {
+        UNROLLED_FOR(i, 3, { env_col[i] = ray.c[i] * env_col[i]; })
+    }
+
+    const fvec<S> sum = env_col[0] + env_col[1] + env_col[2];
+    UNROLLED_FOR(i, 3, {
+        where(sum > limits[0], env_col[i]) = (env_col[i] * limits[0]) / max(sum, FLT_EPS);
+        where(ino_hit, out_rgba[i]) = env_col[i];
+    })
+    where(ino_hit, out_rgba[3]) = env_col[3];
+}
+
+// AREA_LIGHT: Evaluate_LightColor path for area-light hits.
+template <int S>
+void Ray::NS::ShadeAreaLightSample(const float limits[2], const eSpatialCacheMode cache_mode,
+                                   const hit_data_t<S> &inter, const ray_data_t<S> &ray, const uint32_t rand_seq[],
+                                   const uint32_t rand_seed, const int iteration, const scene_data_t &sc,
+                                   const Cpu::TexStorageBase *const textures[], fvec<S> out_rgba[4]) {
+    out_rgba[0] = out_rgba[1] = out_rgba[2] = {0.0f};
+    out_rgba[3] = {1.0f};
+
+    const uvec<S> px_hash = hash(ray.xy);
+    const uvec<S> rand_hash = hash_combine(px_hash, rand_seed);
+
+    const ivec<S> diff_depth = get_diff_depth(ray.depth), spec_depth = get_spec_depth(ray.depth),
+                  refr_depth = get_refr_depth(ray.depth), transp_depth = get_transp_depth(ray.depth);
+    const ivec<S> total_depth = diff_depth + spec_depth + refr_depth;
+    const auto rand_dim = uvec<S>(RAND_DIM_BASE_COUNT + (total_depth + transp_depth) * RAND_DIM_BOUNCE_COUNT);
+
+    const std::array<fvec<S>, 2> tex_rand =
+        get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_TEX), rand_hash, iteration - 1, rand_seq);
+
+    const ivec<S> is_light_hit = simd_cast(inter.v >= 0.0f) & (inter.obj_index < 0);
+    assert((is_light_hit & ray.mask).not_all_zeros());
+
+    fvec<S> P[3] = {0.0f, 0.0f, 0.0f};
+    UNROLLED_FOR(i, 3, { where(inter.v >= 0.0f, P[i]) = fmadd(inter.t, ray.d[i], ray.o[i]); })
+
+    fvec<S> light_col[3] = {};
+    Evaluate_LightColor(P, ray, is_light_hit, inter, sc.env, sc.lights, uint32_t(sc.li_indices.size()),
+                        *static_cast<const Cpu::TexStorageRGBA *>(textures[0]), tex_rand.data(), light_col);
+    if (cache_mode != eSpatialCacheMode::Update) {
+        UNROLLED_FOR(i, 3, { light_col[i] = ray.c[i] * light_col[i]; })
+    }
+
+    const fvec<S> sum = light_col[0] + light_col[1] + light_col[2];
+    UNROLLED_FOR(i, 3, {
+        where(sum > limits[0], light_col[i]) = (light_col[i] * limits[0]) / max(sum, FLT_EPS);
+        where(is_light_hit, out_rgba[i]) = light_col[i];
+    })
+    where(is_light_hit, out_rgba[3]) = 1.0f;
+}
+
+// VOID and SKY_DEFERRED: the surface body contributes nothing for these hits (the deferred color
+// arrives later from the SKY_DEFERRED bucket's ShadeSky pass).
+template <int S> void Ray::NS::ShadeZeroSample(fvec<S> out_rgba[4]) {
+    out_rgba[0] = out_rgba[1] = out_rgba[2] = out_rgba[3] = {0.0f};
+}
+
+// One compiled variant of the primary shade loop per bucket: the packet loop + the image writes,
+// calling the bucket-fixed shade body. Instantiated through the variant table below.
+template <int S, int Bucket>
+void Ray::NS::ShadePrimarySamples(const pass_settings_t &ps, Span<const hit_data_t<S>> inters,
+                                  Span<const ray_data_t<S>> rays, Span<const uint32_t> mat_indices,
+                                  Span<const float> mws, const uint32_t rand_seq[], const uint32_t rand_seed,
+                                  const int iteration, const eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                                  const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
+                                  int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays,
+                                  int *out_shadow_rays_count, int img_w, float mix_factor, color_rgba_t *out_color,
+                                  color_rgba_t *out_base_color, color_rgba_t *out_depth_normals) {
     const float limits[2] = {(ps.clamp_direct != 0.0f) ? 3.0f * ps.clamp_direct : FLT_MAX,
                              (ps.clamp_direct != 0.0f) ? 3.0f * ps.clamp_direct : FLT_MAX};
     for (int i = 0; i < inters.size(); ++i) {
@@ -9509,9 +9837,20 @@ void Ray::NS::ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t<S>> 
         const hit_data_t<S> &inter = inters[i];
 
         fvec<S> col[4] = {}, base_color[4] = {}, depth_normal[4] = {};
-        ShadeSurface(ps, limits, cache_mode, rand_seq, rand_seed, iteration, inter, r, i, sc, textures, col,
-                     out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count, out_def_sky,
-                     out_def_sky_count, base_color, depth_normal);
+        // the chain-aware key resolved Mix roots, so every bucket here has its compiled body
+        if constexpr (Bucket == BUCKET_VOID || Bucket == BUCKET_SKY_DEFERRED) {
+            ShadeZeroSample<S>(col);
+        } else if constexpr (Bucket == BUCKET_SKY_SIMPLE) {
+            ShadeSkySimpleSample<S>(ps, limits, cache_mode, inter, r, rand_seq, rand_seed, iteration, sc, textures,
+                                    col);
+        } else if constexpr (Bucket == BUCKET_AREA_LIGHT) {
+            ShadeAreaLightSample<S>(limits, cache_mode, inter, r, rand_seq, rand_seed, iteration, sc, textures, col);
+        } else {
+            ShadeSurface<S, Bucket>(ps, limits, cache_mode, rand_seq, rand_seed, iteration, inter, r, i,
+                                    mat_indices.data() + i * S, mws.data() + i * S, sc, textures, col,
+                                    out_secondary_rays, out_secondary_rays_count, out_shadow_rays,
+                                    out_shadow_rays_count, base_color, depth_normal);
+        }
 
         const uvec<S> x = r.xy >> 16, y = r.xy & 0x0000FFFF;
 
@@ -9557,14 +9896,48 @@ void Ray::NS::ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t<S>> 
     }
 }
 
+// bucket -> compiled shade variant: the CPU twin of the per-bucket -DBUCKET shader permutations.
+// Mix (slot 4) is empty: the chain-aware key resolves Mix roots; SKY_DEFERRED and VOID take the
+// zero body, SKY_SIMPLE and AREA_LIGHT their own.
 template <int S>
-void Ray::NS::ShadeSecondary(const pass_settings_t &ps, const float clamp_direct, Span<const hit_data_t<S>> inters,
-                             Span<const ray_data_t<S>> rays, const uint32_t rand_seq[], const uint32_t rand_seed,
-                             const int iteration, const eSpatialCacheMode cache_mode, const scene_data_t &sc,
-                             const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
-                             int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays,
-                             int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count, int img_w,
-                             color_rgba_t *out_color, color_rgba_t *out_base_color, color_rgba_t *out_depth_normals) {
+void Ray::NS::ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
+                           const int bucket, Span<const uint32_t> mat_indices, Span<const float> mws,
+                           const uint32_t rand_seq[], const uint32_t rand_seed, const int iteration,
+                           const eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                           const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
+                           int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count,
+                           int img_w, float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                           color_rgba_t *out_depth_normals) {
+    static constexpr decltype(&ShadePrimarySamples<S, BUCKET_SKY_DEFERRED>) variants[NUM_SHADING_BUCKETS] = {
+        &ShadePrimarySamples<S, int(eShadingNode::Diffuse)>,
+        &ShadePrimarySamples<S, int(eShadingNode::Glossy)>,
+        &ShadePrimarySamples<S, int(eShadingNode::Refractive)>,
+        &ShadePrimarySamples<S, int(eShadingNode::Emissive)>,
+        nullptr, // Mix never keys here: the chain-aware key resolves the root
+        &ShadePrimarySamples<S, int(eShadingNode::Transparent)>,
+        &ShadePrimarySamples<S, int(eShadingNode::Principled)>,
+        &ShadePrimarySamples<S, BUCKET_SKY_DEFERRED>,
+        &ShadePrimarySamples<S, BUCKET_AREA_LIGHT>,
+        &ShadePrimarySamples<S, BUCKET_VOID>,
+        &ShadePrimarySamples<S, BUCKET_SKY_SIMPLE>,
+    };
+
+    assert(bucket >= 0 && bucket < NUM_SHADING_BUCKETS && variants[bucket] != nullptr);
+    variants[bucket](ps, inters, rays, mat_indices, mws, rand_seq, rand_seed, iteration, cache_mode, sc, textures,
+                     out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count, img_w,
+                     mix_factor, out_color, out_base_color, out_depth_normals);
+}
+
+template <int S, int Bucket>
+void Ray::NS::ShadeSecondarySamples(const pass_settings_t &ps, const float clamp_direct,
+                                    Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays,
+                                    Span<const uint32_t> mat_indices, Span<const float> mws, const uint32_t rand_seq[],
+                                    const uint32_t rand_seed, const int iteration, const eSpatialCacheMode cache_mode,
+                                    const scene_data_t &sc, const Cpu::TexStorageBase *const textures[],
+                                    ray_data_t<S> *out_secondary_rays, int *out_secondary_rays_count,
+                                    shadow_ray_t<S> *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                                    color_rgba_t *out_color, color_rgba_t *out_base_color,
+                                    color_rgba_t *out_depth_normals) {
     const float limits[2] = {(clamp_direct != 0.0f) ? 3.0f * clamp_direct : FLT_MAX,
                              (ps.clamp_indirect != 0.0f) ? 3.0f * ps.clamp_indirect : FLT_MAX};
     const float mix_factor = 1.0f / float(iteration);
@@ -9573,9 +9946,20 @@ void Ray::NS::ShadeSecondary(const pass_settings_t &ps, const float clamp_direct
         const hit_data_t<S> &inter = inters[i];
 
         fvec<S> col[4] = {}, base_color[4] = {}, depth_normal[4] = {};
-        Ray::NS::ShadeSurface(ps, limits, cache_mode, rand_seq, rand_seed, iteration, inter, r, i, sc, textures, col,
-                              out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count,
-                              out_def_sky, out_def_sky_count, base_color, depth_normal);
+        // the chain-aware key resolved Mix roots, so every bucket here has its compiled body
+        if constexpr (Bucket == BUCKET_VOID || Bucket == BUCKET_SKY_DEFERRED) {
+            ShadeZeroSample<S>(col);
+        } else if constexpr (Bucket == BUCKET_SKY_SIMPLE) {
+            ShadeSkySimpleSample<S>(ps, limits, cache_mode, inter, r, rand_seq, rand_seed, iteration, sc, textures,
+                                    col);
+        } else if constexpr (Bucket == BUCKET_AREA_LIGHT) {
+            ShadeAreaLightSample<S>(limits, cache_mode, inter, r, rand_seq, rand_seed, iteration, sc, textures, col);
+        } else {
+            ShadeSurface<S, Bucket>(ps, limits, cache_mode, rand_seq, rand_seed, iteration, inter, r, i,
+                                    mat_indices.data() + i * S, mws.data() + i * S, sc, textures, col,
+                                    out_secondary_rays, out_secondary_rays_count, out_shadow_rays,
+                                    out_shadow_rays_count, base_color, depth_normal);
+        }
 
         const uvec<S> x = r.xy >> 16, y = r.xy & 0x0000FFFF;
 
@@ -9621,18 +10005,49 @@ void Ray::NS::ShadeSecondary(const pass_settings_t &ps, const float clamp_direct
 }
 
 template <int S>
+void Ray::NS::ShadeSecondary(const pass_settings_t &ps, const float clamp_direct, Span<const hit_data_t<S>> inters,
+                             Span<const ray_data_t<S>> rays, const int bucket, Span<const uint32_t> mat_indices,
+                             Span<const float> mws, const uint32_t rand_seq[], const uint32_t rand_seed,
+                             const int iteration, const eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                             const Cpu::TexStorageBase *const textures[], ray_data_t<S> *out_secondary_rays,
+                             int *out_secondary_rays_count, shadow_ray_t<S> *out_shadow_rays,
+                             int *out_shadow_rays_count, int img_w, color_rgba_t *out_color,
+                             color_rgba_t *out_base_color, color_rgba_t *out_depth_normals) {
+    static constexpr decltype(&ShadeSecondarySamples<S, BUCKET_SKY_DEFERRED>) variants[NUM_SHADING_BUCKETS] = {
+        &ShadeSecondarySamples<S, int(eShadingNode::Diffuse)>,
+        &ShadeSecondarySamples<S, int(eShadingNode::Glossy)>,
+        &ShadeSecondarySamples<S, int(eShadingNode::Refractive)>,
+        &ShadeSecondarySamples<S, int(eShadingNode::Emissive)>,
+        nullptr, // Mix never keys here: the chain-aware key resolves the root
+        &ShadeSecondarySamples<S, int(eShadingNode::Transparent)>,
+        &ShadeSecondarySamples<S, int(eShadingNode::Principled)>,
+        &ShadeSecondarySamples<S, BUCKET_SKY_DEFERRED>,
+        &ShadeSecondarySamples<S, BUCKET_AREA_LIGHT>,
+        &ShadeSecondarySamples<S, BUCKET_VOID>,
+        &ShadeSecondarySamples<S, BUCKET_SKY_SIMPLE>,
+    };
+
+    assert(bucket >= 0 && bucket < NUM_SHADING_BUCKETS && variants[bucket] != nullptr);
+    variants[bucket](ps, clamp_direct, inters, rays, mat_indices, mws, rand_seq, rand_seed, iteration, cache_mode, sc,
+                     textures, out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count,
+                     img_w, out_color, out_base_color, out_depth_normals);
+}
+
+template <int S>
 void Ray::NS::ShadeSky(const pass_settings_t &ps, float limit, Span<const hit_data_t<S>> inters,
-                       Span<const ray_data_t<S>> rays, Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                       int iteration, int img_w, color_rgba_t *out_color) {
-    if (ray_indices.empty()) {
+                       Span<const ray_data_t<S>> rays, const scene_data_t &sc, int iteration, int img_w,
+                       color_rgba_t *out_color) {
+    assert(inters.size() == rays.size());
+    if (rays.empty()) {
         return;
     }
 
+    // the range is the SKY_DEFERRED bucket: only its trailing pad packets are not deferred-sky rays
     const float env_map_rotation =
-        is_indirect(rays[ray_indices[0]].depth).template get<0>() ? sc.env.env_map_rotation : sc.env.back_map_rotation;
+        is_indirect(rays[0].depth).template get<0>() ? sc.env.env_map_rotation : sc.env.back_map_rotation;
 
     const uint32_t rand_seed = Ref::hash(iteration);
-    for (const uint32_t i : ray_indices) {
+    for (uint32_t i = 0, n = uint32_t(rays.size()); i < n; ++i) {
         const ray_data_t<S> &r = rays[i];
         const hit_data_t<S> &inter = inters[i];
 

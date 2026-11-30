@@ -64,11 +64,15 @@ const int GGX_EAVG_GLASS_INV_LUT_SLOT = 28;
 // NOTE: keep clear of the atlas texture array range (TEXTURE_ATLASES_SLOT..+8 in the HLSL path)
 const int LIGHT_LEAF_PRIMS_BUF_SLOT = 41;
 const int SORT_RAY_INDICES_BUF_SLOT = 42;
+const int BUCKET_PERM_BUF_SLOT = 43;
+const int BUCKET_SCRATCH_BUF_SLOT = 44;
+const int BUCKET_KEYS_BUF_SLOT = 45;
+const int MIX_WEIGHTS_BUF_SLOT = 46;
 
 const int OUT_IMG_SLOT = 0;
 const int OUT_RAYS_BUF_SLOT = 1;
 const int OUT_SH_RAYS_BUF_SLOT = 2;
-const int OUT_SKY_RAYS_BUF_SLOT = 6;
+// slot 6 unused: the deferred-sky list is written by bucket_key, no shade variant pushes to it
 const int INOUT_COUNTERS_BUF_SLOT = 3;
 
 const int OUT_BASE_COLOR_IMG_SLOT = 4;

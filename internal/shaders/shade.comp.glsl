@@ -3,6 +3,7 @@
 #extension GL_EXT_samplerless_texture_functions : require
 
 #include "shade_interface.h"
+#include "bucket_common.h"
 #include "common.glsl"
 #include "envmap.glsl"
 #include "texture.glsl"
@@ -29,6 +30,23 @@ layout(std430, binding = SORT_RAY_INDICES_BUF_SLOT) readonly buffer SortRayIndic
     uint g_sort_ray_indices[];
 };
 #endif
+
+// bucket-partitioned shade: bucket_perm maps bucket position -> slot index (sort slots for
+// secondary, pixel slots for primary); bucket_scan writes the range offsets into the scratch.
+// Every shade variant (cache-Update included) is dispatched through the partition, so all
+// variants declare these four buffers.
+layout(std430, binding = BUCKET_PERM_BUF_SLOT) readonly buffer BucketPerm {
+    uint g_bucket_perm[];
+};
+layout(std430, binding = BUCKET_SCRATCH_BUF_SLOT) readonly buffer BucketScratch {
+    uint g_bucket_scratch[];
+};
+layout(std430, binding = BUCKET_KEYS_BUF_SLOT) readonly buffer BucketKeys {
+    uint g_bucket_keys[];
+};
+layout(std430, binding = MIX_WEIGHTS_BUF_SLOT) readonly buffer MixWeights {
+    float g_mix_weights[];
+};
 
 layout(std430, binding = LIGHTS_BUF_SLOT) readonly buffer Lights {
     light_t g_lights[];
@@ -124,12 +142,6 @@ layout(std430, binding = OUT_RAYS_BUF_SLOT) writeonly buffer OutRays {
 layout(std430, binding = OUT_SH_RAYS_BUF_SLOT) writeonly buffer OutShRays {
     shadow_ray_t g_out_sh_rays[];
 };
-
-#if DETAILED_SKY
-layout(std430, binding = OUT_SKY_RAYS_BUF_SLOT) writeonly buffer OutSkyRays {
-    uint g_out_sky_rays[];
-};
-#endif
 
 layout(std430, binding = INOUT_COUNTERS_BUF_SLOT) buffer InoutCounters {
     uint g_inout_counters[];
@@ -2519,6 +2531,26 @@ void Sample_PrincipledNode(const ray_data_t ray, const surface_t surf,
     }
 }
 
+// BUCKET variants: the key pass routed the resolved material type (Mix chains included), so the
+// arm chain folds to the single arm of the bucket. There is no Mix (4) variant and no
+// deferred-sky (7) dispatch; the void (9) variant exists only for the cache-Update pass, where the
+// deposit kernel inserts a cache sample for every surface hit and the lane must still store black.
+#if !defined(BUCKET)
+#error "shade.comp.glsl only compiles as a -DBUCKET permutation"
+#elif BUCKET <= 6
+#define BUCKET_KIND 1 // material bucket: the arm chain folds
+#elif BUCKET == 8
+#define BUCKET_KIND 2 // area light: the light body is the whole function
+#elif BUCKET == 10
+#define BUCKET_KIND 3 // simple sky: the inline env body is the whole function
+#elif BUCKET == 9 && CACHE_UPDATE
+#define BUCKET_KIND 4 // void (cache-Update only): zero return, still deposited
+#else
+#error "no shade variant for BUCKET=4/7 or for void outside the cache-Update pass"
+#endif
+
+#define MAT_IS(T) (BUCKET == T)
+
 vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t ray, inout vec3 out_base_color,
                   inout vec3 out_normals, inout float out_feature_w) {
     const vec3 ro = vec3(ray.o[0], ray.o[1], ray.o[2]);
@@ -2536,56 +2568,57 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
 
     const vec2 tex_rand = get_scrambled_2d_rand(rand_dim + RAND_DIM_TEX, rand_hash, g_params.iteration - 1);
 
-    [[dont_flatten]] if (inter.v < 0.0) {
-#if DETAILED_SKY
-        if (ray.cone_spread < g_params.sky_map_spread_angle) {
-            const uint index = atomicAdd(g_inout_counters[4], 1);
-            g_out_sky_rays[index] = ray_slot;
-            return vec3(0.0);
-        }
-#endif
+#if BUCKET_KIND == 4
+    // void (the key routed a 0xffff back material): black radiance, but main() still stores so the
+    // cache deposit sees the hit
+    return vec3(0.0);
+#elif BUCKET_KIND == 3
+    // key-routed simple-sky lane: the inline env body is the whole function, like the CPU
+    // ShadeSkySimpleSample body
 #if USE_HIERARCHICAL_NEE
-        const float pdf_factor = (total_depth < g_params.max_total_depth) ? (1.0 / inter.u) : -1.0;
+    const float sky_pdf_factor = (total_depth < g_params.max_total_depth) ? (1.0 / inter.u) : -1.0;
 #else
-        const float pdf_factor = (total_depth < g_params.max_total_depth) ? float(g_params.li_count) : -1.0;
+    const float sky_pdf_factor = (total_depth < g_params.max_total_depth) ? float(g_params.li_count) : -1.0;
 #endif
 
-        vec3 env_col = Evaluate_EnvColor(ray, pdf_factor, tex_rand);
+    vec3 sky_col = Evaluate_EnvColor(ray, sky_pdf_factor, tex_rand);
 #if !CACHE_UPDATE
-        env_col *= vec3(ray.c[0], ray.c[1], ray.c[2]);
+    sky_col *= vec3(ray.c[0], ray.c[1], ray.c[2]);
 #endif
 
-        const float sum = env_col.r + env_col.g + env_col.b;
-        if (sum > g_params.limit_direct) {
-            env_col *= (g_params.limit_direct / sum);
-        }
-
-        return env_col;
+    const float sky_sum = sky_col.r + sky_col.g + sky_col.b;
+    if (sky_sum > g_params.limit_direct) {
+        sky_col *= (g_params.limit_direct / sky_sum);
     }
 
+    return sky_col;
+#elif BUCKET_KIND == 2
+    // key-routed area-light lane: the light eval is the whole function, like the CPU
+    // ShadeAreaLightSample body
+    vec3 light_col = Evaluate_LightColor(ray, inter, tex_rand);
+#if !CACHE_UPDATE
+    light_col *= vec3(ray.c[0], ray.c[1], ray.c[2]);
+#endif
+
+    const float light_sum = light_col.r + light_col.g + light_col.b;
+    if (light_sum > g_params.limit_direct) {
+        light_col *= (g_params.limit_direct / light_sum);
+    }
+
+    return light_col;
+#else
+    // material bucket: the key routed every miss / area-light / void lane to its own bucket
+    // (verified by RAY_BUCKET_VERIFY), so this body only ever sees a surface hit
     const vec3 I = rd;
 
     surface_t surf;
     surf.P = ro + inter.t * rd;
 
-    [[dont_flatten]] if (inter.obj_index < 0) { // Area light intersection
-        vec3 lcol = Evaluate_LightColor(ray, inter, tex_rand);
-#if !CACHE_UPDATE
-        lcol *= vec3(ray.c[0], ray.c[1], ray.c[2]);
-#endif
-
-        const float sum = lcol.r + lcol.g + lcol.b;
-        if (sum > g_params.limit_direct) {
-            lcol *= (g_params.limit_direct / sum);
-        }
-
-        return lcol;
-    }
-
     const bool is_backfacing = (inter.prim_index < 0);
     const uint tri_index = is_backfacing ? -inter.prim_index - 1 : inter.prim_index;
 
-    material_t mat = g_materials[g_tri_materials[tri_index] & MATERIAL_INDEX_BITS];
+    // the key resolved front/back and the mix chain, so the body reads the key's material index
+    material_t mat = g_materials[g_bucket_keys[ray_slot] & MATERIAL_INDEX_BITS];
 
     const mesh_instance_t mi = g_mesh_instances[inter.obj_index];
 
@@ -2614,15 +2647,11 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     surf.T = cross(surf.B, surf.N);
 
     if (is_backfacing) {
-        if (((g_tri_materials[tri_index] >> 16u) & 0xffff) == 0xffff) {
-            return vec3(0.0);
-        } else {
-            mat = g_materials[(g_tri_materials[tri_index] >> 16u) & MATERIAL_INDEX_BITS];
-            surf.plane_N = -surf.plane_N;
-            surf.N = -surf.N;
-            surf.B = -surf.B;
-            surf.T = -surf.T;
-        }
+        // the key already routed void lanes and resolved the back material
+        surf.plane_N = -surf.plane_N;
+        surf.N = -surf.N;
+        surf.B = -surf.B;
+        surf.T = -surf.T;
     }
 
     surf.plane_N = TransformNormal(surf.plane_N, mi.inv_xform);
@@ -2651,33 +2680,8 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     vec3 col = vec3(0.0);
 
     const vec2 mix_term_rand = get_scrambled_2d_rand(rand_dim + RAND_DIM_BSDF_PICK, rand_hash, g_params.iteration - 1);
-    float chain_rand = get_scrambled_2d_rand(rand_dim + RAND_DIM_MIX_PICK, rand_hash, g_params.iteration - 1).x;
-    float mix_weight = 1.0;
-
-    // resolve mix material
-    while (mat.type == MixNode) {
-        float mix_val = mat.tangent_rotation_or_strength;
-        if (mat.textures[BASE_TEXTURE] != 0xffffffff) {
-            mix_val *= SampleBilinear(mat.textures[BASE_TEXTURE], surf.uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
-        }
-
-        const float eta = is_backfacing ? (ext_ior / mat.ior) : (mat.ior / ext_ior);
-        const float RR = mat.ior != 0.0 ? fresnel_dielectric_cos(dot(I, surf.N), eta) : 1.0;
-
-        mix_val *= saturate(RR);
-
-        if (chain_rand > mix_val) {
-            mix_weight *= (mat.flags & MAT_FLAG_MIX_ADD) != 0 ? 1.0 / max(1.0 - mix_val, FLT_EPS) : 1.0;
-
-            mat = g_materials[mat.textures[MIX_MAT1]];
-            chain_rand = (chain_rand - mix_val) / max(1.0 - mix_val, FLT_EPS);
-        } else {
-            mix_weight *= (mat.flags & MAT_FLAG_MIX_ADD) != 0 ? 1.0 / max(mix_val, FLT_EPS) : 1.0;
-
-            mat = g_materials[mat.textures[MIX_MAT2]];
-            chain_rand = chain_rand / max(mix_val, FLT_EPS);
-        }
-    }
+    // the key pass ran the mix-chain walk and wrote the resolved selection weight
+    float mix_weight = g_mix_weights[ray_slot];
 
     // apply normal map
     [[dont_flatten]] if (mat.textures[NORMALS_TEXTURE] != 0xffffffff) {
@@ -2721,7 +2725,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
 #endif
 
 #if CACHE_QUERY
-    if (mat.type != EmissiveNode) {
+    if (!MAT_IS(EmissiveNode)) {
         cache_grid_params_t params;
         params.cam_pos_curr = g_params.cam_pos_and_exposure.xyz;
         params.log_base = RAD_CACHE_GRID_LOGARITHM_BASE;
@@ -2756,12 +2760,12 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     ls.col = ls.L = vec3(0.0);
     ls.area = ls.pdf = 0.0;
     ls.dist_mul = 1.0;
-    if (/*pi.should_add_direct_light() &&*/ g_params.li_count != 0 && mat.type != EmissiveNode) {
+    if (/*pi.should_add_direct_light() &&*/ g_params.li_count != 0 && !MAT_IS(EmissiveNode)) {
         const float rand_pick_light = get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT_PICK, rand_hash, g_params.iteration - 1).x;
         const vec2 rand_light_uv = get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT, rand_hash, g_params.iteration - 1);
 
         // refractive/Principled-transmissive events legitimately sample behind-surface lights; weight/cull off there
-        const vec3 pick_N = (mat.type == RefractiveNode || (mat.type == PrincipledNode && (mat.metallic_and_transmission >> 16u) != 0u))
+        const vec3 pick_N = (MAT_IS(RefractiveNode) || (MAT_IS(PrincipledNode) && (mat.metallic_and_transmission >> 16u) != 0u))
                                 ? vec3(0.0)
                                 : surf.N;
         SampleLightSource(surf.P, surf.T, surf.B, surf.N, pick_N, rand_pick_light, rand_light_uv, tex_rand, ls);
@@ -2825,7 +2829,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     float feature_w = 1.0;
     vec3 feat_defer_col = base_color;
 
-    [[dont_flatten]] if (mat.type == DiffuseNode) {
+    [[dont_flatten]] if (MAT_IS(DiffuseNode)) {
 #if USE_NEE
         [[dont_flatten]] if (ls.pdf > 0.0 && (ls.ray_flags & RAY_TYPE_DIFFUSE_BIT) != 0 && N_dot_L > 0.0) {
             col += Evaluate_DiffuseNode(ls, ray, surf, base_color, roughness,
@@ -2835,7 +2839,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         [[dont_flatten]] if (diff_depth < get_diff_depth(g_params.max_ray_depth) && total_depth < g_params.max_total_depth) {
             Sample_DiffuseNode(ray, surf, base_color, roughness, rand_bsdf_uv, new_ray);
         }
-    } else [[dont_flatten]] if (mat.type == GlossyNode) {
+    } else [[dont_flatten]] if (MAT_IS(GlossyNode)) {
         // single specular closure: write-vs-defer blend from its diffuse share alone
         feature_w = smoothstep(0.0, 0.5, smoothstep(0.0, 0.15, roughness * roughness));
 #if USE_NEE
@@ -2847,7 +2851,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         [[dont_flatten]] if (spec_depth < get_spec_depth(g_params.max_ray_depth) && total_depth < g_params.max_total_depth) {
             Sample_GlossyNode(ray, surf, base_color, roughness, regularize_alpha, rand_bsdf_uv, new_ray);
         }
-    } else [[dont_flatten]] if (mat.type == RefractiveNode) {
+    } else [[dont_flatten]] if (MAT_IS(RefractiveNode)) {
         feature_w = smoothstep(0.0, 0.5, smoothstep(0.0, 0.15, roughness * roughness));
 #if USE_NEE
         [[dont_flatten]] if (ls.pdf > 0.0 && (ls.ray_flags & RAY_TYPE_REFR_BIT) != 0 && N_dot_L < 0.0) {
@@ -2860,7 +2864,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
             Sample_RefractiveNode(ray, surf, base_color, roughness, regularize_alpha, is_backfacing, mat.ior, ext_ior, rand_bsdf_uv,
                                   new_ray);
         }
-    } else [[dont_flatten]] if (mat.type == EmissiveNode) {
+    } else [[dont_flatten]] if (MAT_IS(EmissiveNode)) {
         float mis_weight = 1.0;
 #if USE_NEE && !PRIMARY
         [[dont_flatten]] if ((mat.flags & MAT_FLAG_IMP_SAMPLE) != 0) {
@@ -2899,7 +2903,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         }
 #endif
         col += mis_weight * mat.tangent_rotation_or_strength * base_color;
-    } else [[dont_flatten]] if (mat.type == PrincipledNode) {
+    } else [[dont_flatten]] if (MAT_IS(PrincipledNode)) {
         float metallic = unpack_unorm_16(mat.metallic_and_transmission & 0xffff);
         [[dont_flatten]] if (mat.textures[METALLIC_TEXTURE] != 0xffffffff) {
             const float metallic_lod = get_texture_lod(texSize(mat.textures[METALLIC_TEXTURE]), lambda);
@@ -3068,6 +3072,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     }
 
     return col;
+#endif // BUCKET_KIND == 2 / 3 bodies above
 }
 
 layout (local_size_x = LOCAL_GROUP_SIZE_X, local_size_y = LOCAL_GROUP_SIZE_Y, local_size_z = 1) in;
@@ -3084,10 +3089,14 @@ void main() {
     const int index = int(gl_GlobalInvocationID.y * g_params.rect.z) + x;
     const int ray_index = index;
 #else
-    const int index = int(gl_WorkGroupID.x * 64 + gl_LocalInvocationIndex);
-    if (index >= g_inout_counters[1]) {
+    const int wg_index = int(gl_WorkGroupID.x * 64 + gl_LocalInvocationIndex);
+    // per-bucket dispatch: the range lives GPU-side in the scan scratch, the bucket id is compiled in
+    const int base = int(g_bucket_scratch[BUCKET_SCRATCH_OFFSETS_OFF + BUCKET]);
+    const int end = int(g_bucket_scratch[BUCKET_SCRATCH_OFFSETS_OFF + BUCKET + 1]);
+    if (base + wg_index >= end) {
         return;
     }
+    const int index = int(g_bucket_perm[base + wg_index]);
 
 #if PRIMARY
     const int ray_index = index;

@@ -38,12 +38,10 @@ void UvToLutTransmittanceParams(const atmosphere_params_t &params, fvec2 uv, flo
 fvec2 LutTransmittanceParamsToUv(const atmosphere_params_t &params, float view_height, float view_zenith_cos_angle);
 
 void ShadeSky(const pass_settings_t &ps, float limit, Span<const hit_data_t> inters, Span<const ray_data_t> rays,
-              Span<const uint32_t> ray_indices, const scene_data_t &sc, int iteration, int img_w,
-              color_rgba_t *out_color);
+              const scene_data_t &sc, int iteration, int img_w, color_rgba_t *out_color);
 void ShadeSkyPrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays,
-                     Span<const uint32_t> ray_indices, const scene_data_t &sc, int iteration, int img_w,
-                     color_rgba_t *out_color);
+                     const scene_data_t &sc, int iteration, int img_w, color_rgba_t *out_color);
 void ShadeSkySecondary(const pass_settings_t &ps, float clamp_direct, Span<const hit_data_t> inters,
-                       Span<const ray_data_t> rays, Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                       int iteration, int img_w, color_rgba_t *out_color);
+                       Span<const ray_data_t> rays, const scene_data_t &sc, int iteration, int img_w,
+                       color_rgba_t *out_color);
 } // namespace Ray::Ref

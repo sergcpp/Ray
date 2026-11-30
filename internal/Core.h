@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 #include "../SceneBase.h"
 #include "../Span.h"
@@ -606,6 +607,8 @@ struct scene_data_t {
     const mtri_accel_t *mtris;
     const tri_mat_data_t *tri_materials;
     const material_t *materials;
+    // bucket LUT by material index (uint32_t(eShadingNode)); uint32 entries so SIMD keys gather it at stride 1
+    Span<const uint32_t> material_buckets;
     Span<const light_t> lights;
     Span<const uint32_t> li_indices;
     Span<const uint32_t> dir_lights;

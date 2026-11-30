@@ -37,6 +37,8 @@ class SIMDPolicy {
     using unet_w_t = float;     // REF conv: fp32 weights/biases (no asm kernels)
     using unet_stage_t = float; // pass 0/13 staging buffer element type (always fp32 for REF)
 
+    static constexpr int ray_lanes = 1; // one ray per shade slot (SIMD policies use the packet width)
+
   protected:
     static force_inline eRendererType type() { return eRendererType::Reference; }
 
@@ -88,6 +90,20 @@ class SIMDPolicy {
         return Ref::GatherRays(rays, perm, out_rays);
     }
 
+    static force_inline int GatherHits(Span<const hit_data_t> inters, const uint32_t perm[],
+                                       Span<hit_data_t> out_inters) {
+        return Ref::GatherHits(inters, perm, out_inters);
+    }
+
+    static force_inline void ComputeHitBuckets(Span<const hit_data_t> inters, Span<const ray_data_t> rays,
+                                               eSpatialCacheMode cache_mode, const scene_data_t &sc,
+                                               const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
+                                               const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
+                                               float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+        Ref::ComputeHitBuckets(inters, rays, cache_mode, sc, textures, rand_seq, rand_seed, iteration,
+                               {out_keys, uint32_t(rays.size())}, {out_mix_weights, uint32_t(rays.size())}, out_counts);
+    }
+
     static force_inline int SortRays_CPU(Span<const ray_data_t> rays, const float root_min[3], const float cell_size[3],
                                          uint32_t hash_values[], uint32_t scan_values[], ray_chunk_t chunks[],
                                          ray_chunk_t chunks_temp[]) {
@@ -101,47 +117,44 @@ class SIMDPolicy {
                                  skeleton);
     }
 
-    static force_inline void ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t> inters,
-                                          Span<const ray_data_t> rays, const uint32_t rand_seq[],
-                                          const uint32_t rand_seed, const int iteration,
-                                          const eSpatialCacheMode cache_mode, const scene_data_t &sc,
-                                          const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
-                                          int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays,
-                                          int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count,
-                                          int img_w, float mix_factor, color_rgba_t *out_color,
-                                          color_rgba_t *out_base_color, color_rgba_t *out_depth_normal) {
-        Ref::ShadePrimary(ps, inters, rays, rand_seq, rand_seed, iteration, cache_mode, sc, textures,
-                          out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count,
-                          out_def_sky, out_def_sky_count, img_w, mix_factor, out_color, out_base_color,
-                          out_depth_normal);
+    static force_inline void
+    ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays, int bucket,
+                 Span<const uint32_t> mat_indices, Span<const float> mix_weights, const uint32_t rand_seq[],
+                 const uint32_t rand_seed, const int iteration, const eSpatialCacheMode cache_mode,
+                 const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
+                 int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays, int *out_shadow_rays_count, int img_w,
+                 float mix_factor, color_rgba_t *out_color, color_rgba_t *out_base_color,
+                 color_rgba_t *out_depth_normal) {
+        Ref::ShadePrimary(ps, inters, rays, bucket, mat_indices, mix_weights, rand_seq, rand_seed, iteration,
+                          cache_mode, sc, textures, out_secondary_rays, out_secondary_rays_count, out_shadow_rays,
+                          out_shadow_rays_count, img_w, mix_factor, out_color, out_base_color, out_depth_normal);
     }
 
     static force_inline void ShadeSecondary(const pass_settings_t &ps, const float clamp_direct,
-                                            Span<const hit_data_t> inters, Span<const ray_data_t> rays,
+                                            Span<const hit_data_t> inters, Span<const ray_data_t> rays, int bucket,
+                                            Span<const uint32_t> mat_indices, Span<const float> mix_weights,
                                             const uint32_t rand_seq[], const uint32_t rand_seed, const int iteration,
                                             const eSpatialCacheMode cache_mode, const scene_data_t &sc,
                                             const Cpu::TexStorageBase *const textures[], ray_data_t *out_secondary_rays,
                                             int *out_secondary_rays_count, shadow_ray_t *out_shadow_rays,
-                                            int *out_shadow_rays_count, uint32_t *out_def_sky, int *out_def_sky_count,
-                                            int img_w, color_rgba_t *out_color, color_rgba_t *out_base_color,
-                                            color_rgba_t *out_depth_normal) {
-        Ref::ShadeSecondary(ps, clamp_direct, inters, rays, rand_seq, rand_seed, iteration, cache_mode, sc, textures,
-                            out_secondary_rays, out_secondary_rays_count, out_shadow_rays, out_shadow_rays_count,
-                            out_def_sky, out_def_sky_count, img_w, out_color, out_base_color, out_depth_normal);
+                                            int *out_shadow_rays_count, int img_w, color_rgba_t *out_color,
+                                            color_rgba_t *out_base_color, color_rgba_t *out_depth_normal) {
+        Ref::ShadeSecondary(ps, clamp_direct, inters, rays, bucket, mat_indices, mix_weights, rand_seq, rand_seed,
+                            iteration, cache_mode, sc, textures, out_secondary_rays, out_secondary_rays_count,
+                            out_shadow_rays, out_shadow_rays_count, img_w, out_color, out_base_color, out_depth_normal);
     }
 
     static force_inline void ShadeSkyPrimary(const pass_settings_t &ps, Span<const hit_data_t> inters,
-                                             Span<const ray_data_t> rays, Span<const uint32_t> ray_indices,
-                                             const scene_data_t &sc, const int iteration, const int img_w,
-                                             color_rgba_t *out_color) {
-        Ref::ShadeSkyPrimary(ps, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+                                             Span<const ray_data_t> rays, const scene_data_t &sc, const int iteration,
+                                             const int img_w, color_rgba_t *out_color) {
+        Ref::ShadeSkyPrimary(ps, inters, rays, sc, iteration, img_w, out_color);
     }
 
     static force_inline void ShadeSkySecondary(const pass_settings_t &ps, const float clamp_direct,
                                                Span<const hit_data_t> inters, Span<const ray_data_t> rays,
-                                               Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                                               const int iteration, const int img_w, color_rgba_t *out_color) {
-        Ref::ShadeSkySecondary(ps, clamp_direct, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+                                               const scene_data_t &sc, const int iteration, const int img_w,
+                                               color_rgba_t *out_color) {
+        Ref::ShadeSkySecondary(ps, clamp_direct, inters, rays, sc, iteration, img_w, out_color);
     }
 
     static force_inline void SpatialCacheUpdate(const cache_grid_params_t &params, Span<const hit_data_t> inters,
@@ -272,6 +285,96 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
         }
     }
 
+    // Bucket keys + the per-bucket fetch order, materialized once so each bucket is a contiguous shade
+    // range. Ranges are padded to whole ray packets (the SIMD shade reads packets, never single lanes);
+    // pad slots fetch the neutral packet appended here, whose mask is 0 so it shades nothing.
+    // offsets[] and the return value are in ray packets, like every span the shade stage slices.
+    template <typename PD>
+    uint32_t BuildBuckets(PD &p, aligned_vector<typename SIMDPolicy::RayDataType> &rays,
+                          aligned_vector<typename SIMDPolicy::HitDataType> &inters, const scene_data_t &sc,
+                          uint32_t active_pkts, eSpatialCacheMode cache_mode, const uint32_t rand_seq[],
+                          const uint32_t rand_seed, const int iteration, const Cpu::TexStorageBase *const textures[],
+                          uint32_t offsets[NUM_SHADING_BUCKETS + 1]) {
+        constexpr uint32_t lanes = uint32_t(SIMDPolicy::ray_lanes);
+        // Padded ranges hold up to NUM_SHADING_BUCKETS more packets than the run they cover, and the shade
+        // stage emits at most one output packet per input packet: the ray/hit scratch is grown to that
+        // bound and stays grown, because the next stage consumes a run that long.
+        uint32_t slack_pkts = uint32_t(rays.size() > inters.size() ? rays.size() : inters.size());
+        if (active_pkts + NUM_SHADING_BUCKETS + 1 > slack_pkts) {
+            slack_pkts = active_pkts + NUM_SHADING_BUCKETS + 1;
+        }
+        rays.resize(slack_pkts);
+        inters.resize(slack_pkts);
+        const uint32_t pad_slot = slack_pkts - 1;
+        // mask 0 shades nothing. The slot is keyed as a miss (v < 0) with a unit direction: the sky-simple
+        // body then takes its env path with valid rays, and a material-bucket body returns before the
+        // material walk instead of shading a fake hit with degenerate surface data.
+        rays[pad_slot] = typename SIMDPolicy::RayDataType{};
+        rays[pad_slot].d[2] = -1.0f;
+        inters[pad_slot] = typename SIMDPolicy::HitDataType{};
+        inters[pad_slot].v = -1.0f;
+        const uint32_t sentinel = pad_slot * lanes; // first lane of the shared pad slot
+
+        const uint32_t active_lanes = active_pkts * lanes;
+        // keys must cover the pad-slot source as well as the active range
+        p.bucket_keys.resize(slack_pkts * lanes);
+        std::fill(p.bucket_keys.begin() + active_lanes, p.bucket_keys.end(), 0u); // pad slots key as mat 0
+        p.bucket_key_mws.resize(slack_pkts * lanes);
+        std::fill(p.bucket_key_mws.begin(), p.bucket_key_mws.end(), 1.0f); // the key pass overwrites active lanes
+        p.bucket_perm.resize(active_lanes + NUM_SHADING_BUCKETS * lanes);
+        uint32_t counts[NUM_SHADING_BUCKETS] = {}; // the counting pass only adds, like the GPU counter buffer
+        SIMDPolicy::ComputeHitBuckets({inters.data(), active_pkts}, {rays.data(), active_pkts}, cache_mode, sc,
+                                      textures, rand_seq, rand_seed, iteration, p.bucket_keys.data(),
+                                      p.bucket_key_mws.data(), counts);
+        Ref::BuildBucketPermutation({p.bucket_keys.data(), active_lanes}, counts,
+                                    {p.bucket_perm.data(), p.bucket_perm.size()}, offsets, lanes, sentinel);
+        for (int b = 0; b <= NUM_SHADING_BUCKETS; ++b) {
+            offsets[b] /= lanes; // perm stays lane-granular, the shade ranges are packet-granular
+        }
+        // the Update pass runs no deferred-sky range, so its key must never produce that bucket
+        assert(cache_mode != eSpatialCacheMode::Update ||
+               offsets[BUCKET_SKY_DEFERRED] == offsets[BUCKET_SKY_DEFERRED + 1]);
+        // the chain-aware key resolves Mix roots, so the Mix bucket must stay empty
+        assert(offsets[int(eShadingNode::Mix)] == offsets[int(eShadingNode::Mix) + 1]);
+
+        const uint32_t gathered_pkts = offsets[NUM_SHADING_BUCKETS];
+        // padded ranges hold a few more packets than the original run: keep the shade outputs sized for them
+        if (p.secondary_rays.size() < gathered_pkts) {
+            p.secondary_rays.resize(gathered_pkts);
+        }
+        if (p.shadow_rays.size() < gathered_pkts) {
+            p.shadow_rays.resize(gathered_pkts);
+        }
+        // the sort scratch is sized off the primary rect: a padded run is longer, and the sort writes one
+        // scan_values entry per lane of the run it sorts
+        if (p.scan_values.size() < slack_pkts * lanes) {
+            p.scan_values.resize(slack_pkts * lanes);
+            p.chunks.resize(slack_pkts * lanes);
+            p.chunks_temp.resize(slack_pkts * lanes);
+        }
+        if (p.hash_values.size() < slack_pkts) {
+            p.hash_values.resize(slack_pkts);
+        }
+
+        p.gathered_rays.resize(gathered_pkts);
+        p.gathered_hits.resize(gathered_pkts);
+        // GatherRays stops at the first all-mask-off output packet: if a bucket range held a whole pad
+        // packet, the hit gather (no such early exit) would desync from the ray gather. See the pad-slot key.
+        [[maybe_unused]] const int ray_pkts = SIMDPolicy::GatherRays({rays.data(), slack_pkts}, p.bucket_perm.data(),
+                                                                     {p.gathered_rays.data(), gathered_pkts});
+        assert(ray_pkts == int(gathered_pkts));
+        SIMDPolicy::GatherHits({inters.data(), slack_pkts}, p.bucket_perm.data(),
+                               {p.gathered_hits.data(), gathered_pkts});
+        p.gathered_mat.resize(gathered_pkts * lanes);
+        p.gathered_mw.resize(gathered_pkts * lanes);
+        for (uint32_t j = 0, n = gathered_pkts * lanes; j < n; ++j) {
+            p.gathered_mat[j] = p.bucket_keys[p.bucket_perm[j]] & MATERIAL_INDEX_BITS;
+            p.gathered_mw[j] = p.bucket_key_mws[p.bucket_perm[j]];
+        }
+
+        return gathered_pkts;
+    }
+
   public:
     Renderer(const settings_t &s, ILog *log);
 
@@ -380,7 +483,14 @@ template <typename SIMDPolicy> struct PassData {
     aligned_vector<typename SIMDPolicy::RayHashType> hash_values;
     std::vector<int> head_flags;
     std::vector<uint32_t> scan_values;
-    std::vector<uint32_t> deferred_sky_indexes;
+
+    std::vector<uint32_t> bucket_keys; // (bucket << BUCKET_KEY_SHIFT) | material index
+    std::vector<uint32_t> bucket_perm; // fetch order inside a bucket: perm[dest] = source lane index
+    aligned_vector<typename SIMDPolicy::RayDataType> gathered_rays; // bucket-permuted shade input
+    aligned_vector<typename SIMDPolicy::HitDataType> gathered_hits;
+    aligned_vector<uint32_t, 64> gathered_mat; // material key per gathered lane (key pass, not the shade body)
+    std::vector<float> bucket_key_mws;         // chain weight per keyed lane (only Mix-rooted lanes resolve != 1)
+    aligned_vector<float, 64> gathered_mw;     // chain weight per gathered lane
 
     std::vector<ray_chunk_t> chunks, chunks_temp;
     std::vector<uint32_t> skeleton;
@@ -390,6 +500,7 @@ template <typename SIMDPolicy> PassData<SIMDPolicy> &get_per_thread_pass_data() 
     static thread_local PassData<SIMDPolicy> per_thread_pass_data;
     return per_thread_pass_data;
 }
+
 } // namespace Ray::Cpu
 
 template <typename SIMDPolicy>
@@ -602,6 +713,7 @@ void Ray::Cpu::Renderer<SIMDPolicy>::RenderScene(const SceneBase &scene, RegionC
                                   s.mtris_.data(),
                                   s.tri_materials_.empty() ? nullptr : &s.tri_materials_[0],
                                   s.materials_.empty() ? nullptr : &s.materials_[0],
+                                  {s.material_buckets_},
                                   {s.lights_.data(), s.lights_.capacity()},
                                   {s.li_indices_},
                                   {s.dir_lights_},
@@ -676,18 +788,38 @@ void Ray::Cpu::Renderer<SIMDPolicy>::RenderScene(const SceneBase &scene, RegionC
 
     p.secondary_rays.resize(p.primary_rays.size());
     p.shadow_rays.resize(p.primary_rays.size());
-    p.deferred_sky_indexes.resize(p.primary_rays.size());
 
-    int secondary_rays_count = 0, shadow_rays_count = 0, def_sky_count = 0;
+    int secondary_rays_count = 0, shadow_rays_count = 0;
 
     const eSpatialCacheMode cache_mode = use_spatial_cache_ ? eSpatialCacheMode::Query : eSpatialCacheMode::None;
-    SIMDPolicy::ShadePrimary(cam.pass_settings, p.intersections, p.primary_rays, rand_seq, rand_seed, region.iteration,
-                             cache_mode, sc_data, s.tex_storages_, &p.secondary_rays[0], &secondary_rays_count,
-                             &p.shadow_rays[0], &shadow_rays_count, &p.deferred_sky_indexes[0], &def_sky_count, w_,
-                             mix_factor, temp_buf_.data(), base_color_buf_.data(), depth_normals_buf_.data());
-    SIMDPolicy::ShadeSkyPrimary(cam.pass_settings, p.intersections, p.primary_rays,
-                                {&p.deferred_sky_indexes[0], def_sky_count}, sc_data, region.iteration, w_,
-                                temp_buf_.data());
+
+    constexpr uint32_t lanes = uint32_t(SIMDPolicy::ray_lanes);
+
+    uint32_t bucket_offsets[NUM_SHADING_BUCKETS + 1];
+    const uint32_t prim_gathered_pkts =
+        BuildBuckets(p, p.primary_rays, p.intersections, sc_data, uint32_t(p.primary_rays.size()), cache_mode, rand_seq,
+                     rand_seed, region.iteration, s.tex_storages_, bucket_offsets);
+    const Span<typename SIMDPolicy::HitDataType> prim_shade_inters{p.gathered_hits.data(), prim_gathered_pkts};
+    const Span<typename SIMDPolicy::RayDataType> prim_shade_rays{p.gathered_rays.data(), prim_gathered_pkts};
+    for (int bi = 0; bi < NUM_SHADING_BUCKETS; ++bi) {
+        const uint32_t b0 = bucket_offsets[bi], b1 = bucket_offsets[bi + 1];
+        if (b0 == b1) {
+            continue;
+        }
+        SIMDPolicy::ShadePrimary(cam.pass_settings, prim_shade_inters.subspan(b0, b1 - b0),
+                                 prim_shade_rays.subspan(b0, b1 - b0), bi,
+                                 Span<const uint32_t>{p.gathered_mat.data() + b0 * lanes, (b1 - b0) * lanes},
+                                 Span<const float>{p.gathered_mw.data() + b0 * lanes, (b1 - b0) * lanes}, rand_seq,
+                                 rand_seed, region.iteration, cache_mode, sc_data, s.tex_storages_,
+                                 &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0], &shadow_rays_count, w_,
+                                 mix_factor, temp_buf_.data(), base_color_buf_.data(), depth_normals_buf_.data());
+        if (bi == BUCKET_SKY_DEFERRED) {
+            // sky is just a bucket: its deferred pass runs in-place over the contiguous range
+            SIMDPolicy::ShadeSkyPrimary(cam.pass_settings, prim_shade_inters.subspan(b0, b1 - b0),
+                                        prim_shade_rays.subspan(b0, b1 - b0), sc_data, region.iteration, w_,
+                                        temp_buf_.data());
+        }
+    }
 
     const auto time_after_prim_shade = high_resolution_clock::now();
 
@@ -700,9 +832,13 @@ void Ray::Cpu::Renderer<SIMDPolicy>::RenderScene(const SceneBase &scene, RegionC
         secondary_shadow_time{};
 
     p.hash_values.resize(p.primary_rays.size());
-    p.scan_values.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
-    p.chunks.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
-    p.chunks_temp.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
+    // sized off the ray scratch as well as the rect: the bucketized shade stage emits a padded
+    // (longer) run, and the sort writes one scan_values entry per lane of the run it sorts
+    const uint32_t lane_bound = std::max(uint32_t(round_up(rect.w, 4) * round_up(rect.h, 4)),
+                                         uint32_t(p.primary_rays.size()) * uint32_t(SIMDPolicy::ray_lanes));
+    p.scan_values.resize(lane_bound);
+    p.chunks.resize(lane_bound);
+    p.chunks_temp.resize(lane_bound);
 
     for (int bounce = 1; bounce <= cam.pass_settings.max_total_depth && secondary_rays_count; ++bounce) {
         const auto time_secondary_sort_start = high_resolution_clock::now();
@@ -749,19 +885,37 @@ void Ray::Cpu::Renderer<SIMDPolicy>::RenderScene(const SceneBase &scene, RegionC
         const auto time_secondary_shade_start = high_resolution_clock::now();
 
         int rays_count = secondary_rays_count;
-        secondary_rays_count = shadow_rays_count = def_sky_count = 0;
+        secondary_rays_count = shadow_rays_count = 0;
 
         // Use direct clamping value only for the first intersection with lightsource
         const float clamp_direct = (bounce == 1) ? cam.pass_settings.clamp_direct : cam.pass_settings.clamp_indirect;
-        SIMDPolicy::ShadeSecondary(
-            cam.pass_settings, clamp_direct, Span<typename SIMDPolicy::HitDataType>{p.intersections.data(), rays_count},
-            Span<typename SIMDPolicy::RayDataType>{p.primary_rays.data(), rays_count}, rand_seq, rand_seed,
-            region.iteration, cache_mode, sc_data, s.tex_storages_, &p.secondary_rays[0], &secondary_rays_count,
-            &p.shadow_rays[0], &shadow_rays_count, &p.deferred_sky_indexes[0], &def_sky_count, w_, temp_buf_.data(),
-            base_color_buf_.data(), depth_normals_buf_.data());
-        SIMDPolicy::ShadeSkySecondary(cam.pass_settings, clamp_direct, p.intersections, p.primary_rays,
-                                      {&p.deferred_sky_indexes[0], def_sky_count}, sc_data, region.iteration, w_,
-                                      temp_buf_.data());
+
+        uint32_t sec_bucket_offsets[NUM_SHADING_BUCKETS + 1];
+        const uint32_t sec_gathered_pkts =
+            BuildBuckets(p, p.primary_rays, p.intersections, sc_data, uint32_t(rays_count), cache_mode, rand_seq,
+                         rand_seed, region.iteration, s.tex_storages_, sec_bucket_offsets);
+        const Span<typename SIMDPolicy::HitDataType> sec_shade_inters{p.gathered_hits.data(), sec_gathered_pkts};
+        const Span<typename SIMDPolicy::RayDataType> sec_shade_rays{p.gathered_rays.data(), sec_gathered_pkts};
+        for (int bi = 0; bi < NUM_SHADING_BUCKETS; ++bi) {
+            const uint32_t b0 = sec_bucket_offsets[bi], b1 = sec_bucket_offsets[bi + 1];
+            if (b0 == b1) {
+                continue;
+            }
+            SIMDPolicy::ShadeSecondary(cam.pass_settings, clamp_direct, sec_shade_inters.subspan(b0, b1 - b0),
+                                       sec_shade_rays.subspan(b0, b1 - b0), bi,
+                                       Span<const uint32_t>{p.gathered_mat.data() + b0 * lanes, (b1 - b0) * lanes},
+                                       Span<const float>{p.gathered_mw.data() + b0 * lanes, (b1 - b0) * lanes},
+                                       rand_seq, rand_seed, region.iteration, cache_mode, sc_data, s.tex_storages_,
+                                       &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0],
+                                       &shadow_rays_count, w_, temp_buf_.data(), base_color_buf_.data(),
+                                       depth_normals_buf_.data());
+            if (bi == BUCKET_SKY_DEFERRED) {
+                // sky is just a bucket: its deferred pass runs in-place over the contiguous range
+                SIMDPolicy::ShadeSkySecondary(cam.pass_settings, clamp_direct, sec_shade_inters.subspan(b0, b1 - b0),
+                                              sec_shade_rays.subspan(b0, b1 - b0), sc_data, region.iteration, w_,
+                                              temp_buf_.data());
+            }
+        }
 
         const auto time_secondary_shadow_start = high_resolution_clock::now();
 
@@ -1272,6 +1426,7 @@ void Ray::Cpu::Renderer<SIMDPolicy>::UpdateSpatialCache(const SceneBase &scene, 
                                   s.mtris_.data(),
                                   s.tri_materials_.empty() ? nullptr : &s.tri_materials_[0],
                                   s.materials_.empty() ? nullptr : &s.materials_[0],
+                                  {s.material_buckets_},
                                   {s.lights_.data(), s.lights_.capacity()},
                                   {s.li_indices_},
                                   {s.dir_lights_},
@@ -1328,24 +1483,45 @@ void Ray::Cpu::Renderer<SIMDPolicy>::UpdateSpatialCache(const SceneBase &scene, 
 
     int secondary_rays_count = 0, shadow_rays_count = 0;
 
-    SIMDPolicy::ShadePrimary(cam.pass_settings, p.intersections, p.primary_rays, rand_seq, rand_seed,
-                             region.cache_iteration, eSpatialCacheMode::Update, sc_data, s.tex_storages_,
-                             &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0], &shadow_rays_count,
-                             nullptr, nullptr, w_, 1.0f, temp_buf_.data(), nullptr, raw_filtered_buf_.data());
+    constexpr uint32_t lanes = uint32_t(SIMDPolicy::ray_lanes);
+
+    uint32_t bucket_offsets[NUM_SHADING_BUCKETS + 1];
+    const uint32_t upd_gathered_pkts = BuildBuckets(
+        p, p.primary_rays, p.intersections, sc_data, uint32_t(p.primary_rays.size()), eSpatialCacheMode::Update,
+        rand_seq, rand_seed, region.cache_iteration, s.tex_storages_, bucket_offsets);
+    const Span<typename SIMDPolicy::HitDataType> upd_shade_inters{p.gathered_hits.data(), upd_gathered_pkts};
+    const Span<typename SIMDPolicy::RayDataType> upd_shade_rays{p.gathered_rays.data(), upd_gathered_pkts};
+    for (int bi = 0; bi < NUM_SHADING_BUCKETS; ++bi) {
+        const uint32_t b0 = bucket_offsets[bi], b1 = bucket_offsets[bi + 1];
+        if (b0 == b1) {
+            continue;
+        }
+        SIMDPolicy::ShadePrimary(cam.pass_settings, upd_shade_inters.subspan(b0, b1 - b0),
+                                 upd_shade_rays.subspan(b0, b1 - b0), bi,
+                                 Span<const uint32_t>{p.gathered_mat.data() + b0 * lanes, (b1 - b0) * lanes},
+                                 Span<const float>{p.gathered_mw.data() + b0 * lanes, (b1 - b0) * lanes}, rand_seq,
+                                 rand_seed, region.cache_iteration, eSpatialCacheMode::Update, sc_data, s.tex_storages_,
+                                 &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0], &shadow_rays_count, w_,
+                                 1.0f, temp_buf_.data(), nullptr, raw_filtered_buf_.data());
+    }
 
     SIMDPolicy::TraceShadowRays(Span<typename SIMDPolicy::ShadowRayType>{p.shadow_rays.data(), shadow_rays_count},
                                 cam.pass_settings.max_transp_depth, cam.pass_settings.clamp_direct, sc_data, tlas_root,
                                 rand_seq, rand_seed, region.cache_iteration, s.tex_storages_, w_, temp_buf_.data());
 
     rect_fill<cache_data_t>(temp_cache_data_, (w_ / RAD_CACHE_DOWNSAMPLING_FACTOR), rect, cache_data_t{});
-    SIMDPolicy::SpatialCacheUpdate(cache_grid_params, p.intersections, p.primary_rays, temp_cache_data_,
+    SIMDPolicy::SpatialCacheUpdate(cache_grid_params, upd_shade_inters, upd_shade_rays, temp_cache_data_,
                                    temp_buf_.data(), raw_filtered_buf_.data(), w_, s.spatial_cache_entries_,
                                    s.spatial_cache_voxels_curr_);
 
     p.hash_values.resize(p.primary_rays.size());
-    p.scan_values.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
-    p.chunks.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
-    p.chunks_temp.resize(round_up(rect.w, 4) * round_up(rect.h, 4));
+    // sized off the ray scratch as well as the rect: the bucketized shade stage emits a padded
+    // (longer) run, and the sort writes one scan_values entry per lane of the run it sorts
+    const uint32_t lane_bound = std::max(uint32_t(round_up(rect.w, 4) * round_up(rect.h, 4)),
+                                         uint32_t(p.primary_rays.size()) * uint32_t(SIMDPolicy::ray_lanes));
+    p.scan_values.resize(lane_bound);
+    p.chunks.resize(lane_bound);
+    p.chunks_temp.resize(lane_bound);
 
     for (int bounce = 1; bounce <= cam.pass_settings.max_total_depth && secondary_rays_count; ++bounce) {
         SortSecondaryRays(p, Span<const typename SIMDPolicy::RayDataType>{&p.secondary_rays[0], secondary_rays_count},
@@ -1371,18 +1547,34 @@ void Ray::Cpu::Renderer<SIMDPolicy>::UpdateSpatialCache(const SceneBase &scene, 
 
         // Use direct clamping value only for the first intersection with lightsource
         const float clamp_direct = (bounce == 1) ? cam.pass_settings.clamp_direct : cam.pass_settings.clamp_indirect;
-        SIMDPolicy::ShadeSecondary(cam.pass_settings, clamp_direct, intersections, rays, rand_seq, rand_seed,
-                                   region.cache_iteration, eSpatialCacheMode::Update, sc_data, s.tex_storages_,
-                                   &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0], &shadow_rays_count,
-                                   nullptr, nullptr, w_, temp_buf_.data(), nullptr, raw_filtered_buf_.data());
+
+        uint32_t sec_bucket_offsets[NUM_SHADING_BUCKETS + 1];
+        const uint32_t sec_gathered_pkts =
+            BuildBuckets(p, p.primary_rays, p.intersections, sc_data, uint32_t(rays.size()), eSpatialCacheMode::Update,
+                         rand_seq, rand_seed, region.cache_iteration, s.tex_storages_, sec_bucket_offsets);
+        const Span<typename SIMDPolicy::HitDataType> sec_shade_inters{p.gathered_hits.data(), sec_gathered_pkts};
+        const Span<typename SIMDPolicy::RayDataType> sec_shade_rays{p.gathered_rays.data(), sec_gathered_pkts};
+        for (int bi = 0; bi < NUM_SHADING_BUCKETS; ++bi) {
+            const uint32_t b0 = sec_bucket_offsets[bi], b1 = sec_bucket_offsets[bi + 1];
+            if (b0 == b1) {
+                continue;
+            }
+            SIMDPolicy::ShadeSecondary(cam.pass_settings, clamp_direct, sec_shade_inters.subspan(b0, b1 - b0),
+                                       sec_shade_rays.subspan(b0, b1 - b0), bi,
+                                       Span<const uint32_t>{p.gathered_mat.data() + b0 * lanes, (b1 - b0) * lanes},
+                                       Span<const float>{p.gathered_mw.data() + b0 * lanes, (b1 - b0) * lanes},
+                                       rand_seq, rand_seed, region.cache_iteration, eSpatialCacheMode::Update, sc_data,
+                                       s.tex_storages_, &p.secondary_rays[0], &secondary_rays_count, &p.shadow_rays[0],
+                                       &shadow_rays_count, w_, temp_buf_.data(), nullptr, raw_filtered_buf_.data());
+        }
 
         SIMDPolicy::TraceShadowRays(Span<typename SIMDPolicy::ShadowRayType>{p.shadow_rays.data(), shadow_rays_count},
                                     cam.pass_settings.max_transp_depth, cam.pass_settings.clamp_indirect, sc_data,
                                     tlas_root, rand_seq, rand_seed, region.cache_iteration, s.tex_storages_, w_,
                                     temp_buf_.data());
 
-        SIMDPolicy::SpatialCacheUpdate(cache_grid_params, intersections, rays, temp_cache_data_, temp_buf_.data(),
-                                       raw_filtered_buf_.data(), w_, s.spatial_cache_entries_,
+        SIMDPolicy::SpatialCacheUpdate(cache_grid_params, sec_shade_inters, sec_shade_rays, temp_cache_data_,
+                                       temp_buf_.data(), raw_filtered_buf_.data(), w_, s.spatial_cache_entries_,
                                        s.spatial_cache_voxels_curr_);
     }
 

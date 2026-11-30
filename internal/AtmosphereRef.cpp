@@ -1129,10 +1129,11 @@ Ray::Ref::fvec2 Ray::Ref::LutTransmittanceParamsToUv(const atmosphere_params_t &
 }
 
 void Ray::Ref::ShadeSky(const pass_settings_t &ps, const float limit, Span<const hit_data_t> inters,
-                        Span<const ray_data_t> rays, Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                        const int iteration, const int img_w, color_rgba_t *out_color) {
+                        Span<const ray_data_t> rays, const scene_data_t &sc, const int iteration, const int img_w,
+                        color_rgba_t *out_color) {
+    assert(inters.size() == rays.size());
     const uint32_t rand_seed = hash(iteration);
-    for (const uint32_t i : ray_indices) {
+    for (uint32_t i = 0, n = uint32_t(rays.size()); i < n; ++i) {
         const ray_data_t &r = rays[i];
         const hit_data_t &inter = inters[i];
 
@@ -1216,15 +1217,14 @@ void Ray::Ref::ShadeSky(const pass_settings_t &ps, const float limit, Span<const
 }
 
 void Ray::Ref::ShadeSkyPrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays,
-                               Span<const uint32_t> ray_indices, const scene_data_t &sc, const int iteration,
-                               const int img_w, color_rgba_t *out_color) {
+                               const scene_data_t &sc, const int iteration, const int img_w, color_rgba_t *out_color) {
     const float limit = (ps.clamp_direct != 0.0f) ? 3.0f * ps.clamp_direct : FLT_MAX;
-    ShadeSky(ps, limit, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+    ShadeSky(ps, limit, inters, rays, sc, iteration, img_w, out_color);
 }
 
 void Ray::Ref::ShadeSkySecondary(const pass_settings_t &ps, const float clamp_direct, Span<const hit_data_t> inters,
-                                 Span<const ray_data_t> rays, Span<const uint32_t> ray_indices, const scene_data_t &sc,
-                                 int iteration, int img_w, color_rgba_t *out_color) {
+                                 Span<const ray_data_t> rays, const scene_data_t &sc, int iteration, int img_w,
+                                 color_rgba_t *out_color) {
     const float limit = (clamp_direct != 0.0f) ? 3.0f * clamp_direct : FLT_MAX;
-    ShadeSky(ps, limit, inters, rays, ray_indices, sc, iteration, img_w, out_color);
+    ShadeSky(ps, limit, inters, rays, sc, iteration, img_w, out_color);
 }
