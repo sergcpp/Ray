@@ -1047,7 +1047,10 @@ void Ray::Vk::InsertReadbackMemoryBarrier(const Api &api, VkCommandBuffer cmd_bu
 }
 
 int Ray::Vk::Context::WriteTimestamp(VkCommandBuffer cmd_buf, const bool start) {
-    api_.vkCmdWriteTimestamp(cmd_buf, start ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    // start stamp must wait for preceding compute: TOP_OF_PIPE fires while earlier kernels are
+    // still running in the async CB stream and swallows their tail into the next window
+    api_.vkCmdWriteTimestamp(cmd_buf,
+                             start ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                              query_pools_[backend_frame], query_counts_[backend_frame]);
 
     const uint32_t query_index = query_counts_[backend_frame]++;
