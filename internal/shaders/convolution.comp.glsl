@@ -265,7 +265,9 @@ void main() {
         const int ii = int(gl_LocalInvocationIndex);
         for (int jj = 0; jj < COOP_M && ii < COOP_N; ++jj) {
             g_mat_staging_C0[jj * 16 + ii] = C_TYPE(0.0);
-            if (ii < OUT_CHANNELS) {
+            // must bound the full channel index, not just ii: tail tiles of non-16-multiple
+            // output-channel counts otherwise read past the bias slice (cf. cols_count clamp below)
+            if (c + i * COOP_N + ii < OUT_CHANNELS) {
                 g_mat_staging_C0[jj * 16 + ii] = C_TYPE(g_biases[c + i * COOP_N + ii]);
             }
             // zero out shared memory to avoid NANs later

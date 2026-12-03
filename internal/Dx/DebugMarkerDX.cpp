@@ -28,9 +28,10 @@ Ray::Dx::DebugMarker::DebugMarker(Context *, ID3D12GraphicsCommandList *_cmd_buf
 
     std::wstring wstr(req_size, 0);
     MultiByteToWideChar(CP_UTF8, 0, name.data(), -1, wstr.data(), req_size);
-    wstr.pop_back();
 
-    cmd_buf_->BeginEvent(0, wstr.c_str(), UINT(wstr.length() * sizeof(wchar_t)));
+    // PIX annotation contract: pData is a null-terminated wide string and the size includes the
+    // terminator; without it the debug layer doesn't count the begin (and flags unmatched EndEvents)
+    cmd_buf_->BeginEvent(0, wstr.c_str(), UINT(wstr.size() * sizeof(wchar_t)));
 #endif
 #endif
 }
