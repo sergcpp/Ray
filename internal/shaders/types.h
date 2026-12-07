@@ -31,7 +31,6 @@ const uint TEX_RECONSTRUCT_Z_BIT = (2u << 24);  // 0b00000010
 const uint TEX_YCOCG_BIT = (4u << 24);          // 0b00000100
 
 const uint TEXTURES_SAMPLER_SLOT = 29;
-const uint TEXTURES_SIZE_SLOT = 30;
 const uint TEXTURES_BUF_SLOT = 31;
 const uint TEXTURE_ATLASES_SLOT = 32;
 

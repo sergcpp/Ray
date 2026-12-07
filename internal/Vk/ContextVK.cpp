@@ -340,7 +340,10 @@ bool Ray::Vk::Context::Init(ILog *log, const VulkanDevice &vk_device, const Vulk
         api_.vkGetPhysicalDeviceProperties2KHR(physical_device_, &prop2);
 
         subgroup_supported_ = (subgroup_props.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
-        subgroup_supported_ &= (subgroup_props.supportedOperations & VK_SUBGROUP_FEATURE_BASIC_BIT) != 0;
+        // vote: the SWRT traversal lockstep; ballot: the shade's wave broadcast of the bucket key
+        const VkSubgroupFeatureFlags needed =
+            VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;
+        subgroup_supported_ &= (subgroup_props.supportedOperations & needed) == needed;
     }
 
     default_mem_allocs_ =
@@ -348,20 +351,9 @@ bool Ray::Vk::Context::Init(ILog *log, const VulkanDevice &vk_device, const Vulk
                                         1.5f /* growth_factor */, 128 * 1024 * 1024 /* max_pool_size */);
 
     for (int i = 0; i < MaxFramesInFlight; ++i) {
-        const int PoolStep = 8;
-        // aux shade_primary binds 9 atlases + 7 LUTs + env qtree = 17 combined image samplers
-        const int MaxImgSamplerCount = 24;
-        const int MaxImgCount = 16;
-        const int MaxSamplerCount = 16;
-        const int MaxStoreImgCount = 6;
-        const int MaxUBufCount = 8;
-        const int MaxSBufCount = 20;
-        const int MaxTBufCount = 16;
-        const int MaxAccCount = 1;
-        const int InitialSetsCount = 16;
-
+        // caps are the shared DescriptorPoolVK.h constants (see the note there)
         default_descr_alloc_[i] = std::make_unique<DescrMultiPoolAlloc>(
-            this, PoolStep, MaxImgSamplerCount, MaxImgCount, MaxSamplerCount, MaxStoreImgCount, MaxUBufCount,
+            this, MaxPoolStep, MaxImgSamplerCount, MaxImgCount, MaxSamplerCount, MaxStoreImgCount, MaxUBufCount,
             MaxSBufCount, MaxTBufCount, MaxAccCount, InitialSetsCount);
     }
 

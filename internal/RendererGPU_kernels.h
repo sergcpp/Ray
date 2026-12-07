@@ -599,7 +599,7 @@ void Ray::NS::Renderer::kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &in
                                          const Buffer &hits, const Buffer &rays, const Buffer *sort_perm,
                                          const scene_data_t &sc_data, const Buffer &rand_seq, const uint32_t rand_seed,
                                          const int iteration, Span<const ImageAtlas> tex_atlases,
-                                         const BindlessTexData &bindless_tex, const Buffer &inout_scratch,
+                                         const BindlessTexData &bindless_tex, const Buffer &inout_grid,
                                          const Buffer &out_keys, const Buffer &out_sky_rays,
                                          const Buffer &out_mix_weights, const bool cache_update) {
     // the image-pass keys own their pass's deferred-sky list (SKY_LIST=1); the cache-Update key
@@ -618,7 +618,7 @@ void Ray::NS::Renderer::kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &in
         {&sc_data.vertices, eResState::ShaderResource},
         {&sc_data.vtx_indices, eResState::ShaderResource},
         {&rand_seq, eResState::ShaderResource},
-        {&inout_scratch, eResState::UnorderedAccess},
+        {&inout_grid, eResState::UnorderedAccess},
         {&out_keys, eResState::UnorderedAccess},
         {&out_sky_rays, eResState::UnorderedAccess},
         {&out_mix_weights, eResState::UnorderedAccess}};
@@ -633,7 +633,7 @@ void Ray::NS::Renderer::kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &in
         {eBindTarget::SBufRO, BucketKey::VERTICES_BUF_SLOT, sc_data.vertices},
         {eBindTarget::SBufRO, BucketKey::VTX_INDICES_BUF_SLOT, sc_data.vtx_indices},
         {eBindTarget::SBufRO, BucketKey::RANDOM_SEQ_BUF_SLOT, rand_seq},
-        {eBindTarget::SBufRW, BucketKey::BUCKET_SCRATCH_BUF_SLOT, inout_scratch},
+        {eBindTarget::SBufRW, BucketKey::BUCKET_GRID_BUF_SLOT, inout_grid},
         {eBindTarget::SBufRW, BucketKey::OUT_KEYS_BUF_SLOT, out_keys},
         {eBindTarget::SBufRW, BucketKey::OUT_SKY_RAYS_BUF_SLOT, out_sky_rays},
         {eBindTarget::SBufRW, BucketKey::MIX_WEIGHTS_BUF_SLOT, out_mix_weights}};
@@ -648,10 +648,10 @@ void Ray::NS::Renderer::kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &in
     uniform_params.sky_map_spread_angle = env.sky_map_spread_angle;
     uniform_params.rand_seed = rand_seed;
     uniform_params.iteration = iteration;
+    uniform_params.key_space = int(key_space_);
 
     if (use_bindless_) {
         bindings.emplace_back(eBindTarget::Sampler, Types::TEXTURES_SAMPLER_SLOT, bindless_tex.shared_sampler);
-        bindings.emplace_back(eBindTarget::SBufRO, Types::TEXTURES_SIZE_SLOT, bindless_tex.tex_sizes);
 
         BindBindlessExtra(*ctx_, cmd_buf, pi, bindless_tex, bindings);
     } else {
@@ -663,40 +663,49 @@ void Ray::NS::Renderer::kernel_BucketKey(CommandBuffer cmd_buf, const Buffer &in
                             &uniform_params, sizeof(uniform_params), ctx_->default_descr_alloc(), ctx_->log());
 }
 
-void Ray::NS::Renderer::kernel_BucketScan(CommandBuffer cmd_buf, const Buffer &inout_scratch,
-                                          const Buffer &out_indir_args) {
+void Ray::NS::Renderer::kernel_BucketScan(CommandBuffer cmd_buf, const Buffer &inout_scratch, const Buffer &inout_grid,
+                                          const Buffer &out_indir_args, const Buffer &out_perm) {
     const TransitionInfo res_transitions[] = {{&inout_scratch, eResState::UnorderedAccess},
-                                              {&out_indir_args, eResState::UnorderedAccess}};
+                                              {&inout_grid, eResState::UnorderedAccess},
+                                              {&out_indir_args, eResState::UnorderedAccess},
+                                              {&out_perm, eResState::UnorderedAccess}};
     TransitionResourceStates(cmd_buf, AllStages, AllStages, res_transitions);
 
     const Binding bindings[] = {{eBindTarget::SBufRW, BucketScan::BUCKET_SCRATCH_BUF_SLOT, inout_scratch},
-                                {eBindTarget::SBufRW, BucketScan::OUT_INDIR_ARGS_SLOT, out_indir_args}};
+                                {eBindTarget::SBufRW, BucketScan::BUCKET_GRID_BUF_SLOT, inout_grid},
+                                {eBindTarget::SBufRW, BucketScan::OUT_INDIR_ARGS_SLOT, out_indir_args},
+                                {eBindTarget::SBufRW, BucketScan::OUT_PERM_BUF_SLOT, out_perm}};
 
-    const uint32_t grp_count[3] = {1u, 1u, 1u};
-    DispatchCompute(cmd_buf, pi_.bucket_scan, grp_count, bindings, nullptr, 0, ctx_->default_descr_alloc(),
-                    ctx_->log());
+    BucketScan::Params uniform_params = {};
+    uniform_params.key_space = int(key_space_);
+
+    // one workgroup per bucket
+    const uint32_t grp_count[3] = {uint32_t(NUM_SHADING_BUCKETS), 1u, 1u};
+    DispatchCompute(cmd_buf, pi_.bucket_scan, grp_count, bindings, &uniform_params, sizeof(uniform_params),
+                    ctx_->default_descr_alloc(), ctx_->log());
 }
 
 void Ray::NS::Renderer::kernel_BucketScatter(CommandBuffer cmd_buf, const Buffer &indir_args,
                                              const int indir_args_index, const Buffer &counters,
-                                             const int counter_index, const Buffer &keys, const Buffer &inout_scratch,
+                                             const int counter_index, const Buffer &keys, const Buffer &inout_grid,
                                              const Buffer &out_perm) {
     // indir_args_index 6: prepare_indir_args fills it with ceil(ray_count / SORT_LOCAL_BLOCK), so it
     // must have run for this pass's settled ray count (primary: post ray-gen, bounce: prev bounce)
     const TransitionInfo res_transitions[] = {{&indir_args, eResState::IndirectArgument},
                                               {&counters, eResState::ShaderResource},
                                               {&keys, eResState::ShaderResource},
-                                              {&inout_scratch, eResState::UnorderedAccess},
+                                              {&inout_grid, eResState::UnorderedAccess},
                                               {&out_perm, eResState::UnorderedAccess}};
     TransitionResourceStates(cmd_buf, AllStages, AllStages, res_transitions);
 
     const Binding bindings[] = {{eBindTarget::SBufRO, BucketScatter::COUNTERS_BUF_SLOT, counters},
                                 {eBindTarget::SBufRO, BucketScatter::KEYS_BUF_SLOT, keys},
-                                {eBindTarget::SBufRW, BucketScatter::BUCKET_SCRATCH_BUF_SLOT, inout_scratch},
+                                {eBindTarget::SBufRW, BucketScatter::BUCKET_GRID_BUF_SLOT, inout_grid},
                                 {eBindTarget::SBufRW, BucketScatter::OUT_PERM_BUF_SLOT, out_perm}};
 
     BucketScatter::Params uniform_params = {};
     uniform_params.counter = counter_index;
+    uniform_params.key_space = int(key_space_);
 
     DispatchComputeIndirect(cmd_buf, pi_.bucket_scatter, indir_args, indir_args_index * sizeof(DispatchIndirectCommand),
                             bindings, &uniform_params, sizeof(uniform_params), ctx_->default_descr_alloc(),
@@ -935,7 +944,6 @@ void Ray::NS::Renderer::kernel_IntersectScene(CommandBuffer cmd_buf, const Buffe
 
     if (use_bindless_) {
         bindings.emplace_back(eBindTarget::Sampler, Types::TEXTURES_SAMPLER_SLOT, bindless_tex.shared_sampler);
-        bindings.emplace_back(eBindTarget::SBufRO, Types::TEXTURES_SIZE_SLOT, bindless_tex.tex_sizes);
 
         BindBindlessExtra(*ctx_, cmd_buf, pi, bindless_tex, bindings);
     } else {
@@ -1087,7 +1095,6 @@ void Ray::NS::Renderer::kernel_ShadePrimaryHits(
 
     if (use_bindless_) {
         bindings.emplace_back(eBindTarget::Sampler, Types::TEXTURES_SAMPLER_SLOT, bindless_tex.shared_sampler);
-        bindings.emplace_back(eBindTarget::SBufRO, Types::TEXTURES_SIZE_SLOT, bindless_tex.tex_sizes);
 
         BindBindlessExtra(*ctx_, cmd_buf, *pi, bindless_tex, bindings);
     } else {
@@ -1216,7 +1223,6 @@ void Ray::NS::Renderer::kernel_ShadeSecondaryHits(
 
     if (use_bindless_) {
         bindings.emplace_back(eBindTarget::Sampler, Types::TEXTURES_SAMPLER_SLOT, bindless_tex.shared_sampler);
-        bindings.emplace_back(eBindTarget::SBufRO, Types::TEXTURES_SIZE_SLOT, bindless_tex.tex_sizes);
 
         BindBindlessExtra(*ctx_, cmd_buf, *pi, bindless_tex, bindings);
     } else {
@@ -1263,7 +1269,6 @@ void Ray::NS::Renderer::kernel_IntersectSceneShadow(
 
     if (use_bindless_) {
         bindings.emplace_back(eBindTarget::Sampler, Types::TEXTURES_SAMPLER_SLOT, bindless_tex.shared_sampler);
-        bindings.emplace_back(eBindTarget::SBufRO, Types::TEXTURES_SIZE_SLOT, bindless_tex.tex_sizes);
 
         BindBindlessExtra(*ctx_, cmd_buf, pi_.intersect_scene_shadow, bindless_tex, bindings);
     } else {

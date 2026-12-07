@@ -107,7 +107,8 @@ const int NUM_SHADING_BUCKETS = 11;
 // key marker for lanes the SIMD key pass skips (mask-off rays would otherwise classify as sky)
 const int BUCKET_NONE = 15;
 
-// bucket key layout: (bucket << BUCKET_KEY_SHIFT) | material index, one LSD radix digit at BUCKET_KEY_SHIFT
+// key word layout: (bucket << BUCKET_KEY_SHIFT) | index - index is a material index, 0 for the
+// non-material buckets
 const int BUCKET_KEY_SHIFT = 16;
 
 const int NUM_MIP_LEVELS = 12;

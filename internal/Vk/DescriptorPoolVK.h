@@ -29,6 +29,21 @@ struct DescrSizes {
     uint32_t acc_count = 0;
 };
 
+// Default descriptor pool caps (ContextVK). The real acceptance bound is DescrPoolCapacity(cap) -
+// caps quantize UP to MaxPoolStep (cap 6 already admits 8); DrawCallVK.cpp arrays use that bound.
+constexpr uint32_t MaxPoolStep = 8;
+constexpr uint32_t MaxImgSamplerCount = 24;
+constexpr uint32_t MaxImgCount = 16;
+constexpr uint32_t MaxSamplerCount = 16;
+constexpr uint32_t MaxStoreImgCount = 8;
+constexpr uint32_t MaxUBufCount = 8;
+constexpr uint32_t MaxSBufCount = 32;
+constexpr uint32_t MaxTBufCount = 16;
+constexpr uint32_t MaxAccCount = 1;
+constexpr uint32_t InitialSetsCount = 16;
+
+constexpr uint32_t DescrPoolCapacity(const uint32_t cap) { return (cap + MaxPoolStep - 1) / MaxPoolStep * MaxPoolStep; }
+
 //
 // DescrPool is able to allocate up to fixed amount of sets of specific size
 //

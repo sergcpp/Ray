@@ -18,7 +18,6 @@ class Renderer;
 
 struct BindlessTexData {
     Sampler shared_sampler;
-    Buffer tex_sizes;
 
     // Bindless array (spvDescriptorSetBuffer1 at buffer(1)): AGX encoder stores driver-private indirect
     // indices, so slots are only writable via setTextures; bound per-dispatch with setBuffer.

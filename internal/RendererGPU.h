@@ -164,11 +164,14 @@ class Renderer : public RendererBase {
     Buffer random_seq_buf_, prim_rays_buf_, secondary_rays_buf_, shadow_rays_buf_, prim_hits_buf_, ray_hashes_bufs_[2];
     Buffer counters_buf_, indir_args_buf_[2];
     // bucket partition (per-material-type shade permutations): key pass output, permuted slot order,
-    // the histogram/offsets/cursors scratch shared by bucket_key, bucket_scan and bucket_scatter,
+    // the padded range offsets shade reads, the per-(bucket, key) histogram + scatter cursors grid,
     // and the per-slot mix-chain weight the key computes for the shade variants
-    Buffer bucket_keys_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket_mix_weights_buf_;
+    Buffer bucket_keys_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket_grid_buf_, bucket_mix_weights_buf_;
+    // (bucket, key) grid row stride: max(materials, lights) + 1, from the scene (0 = not sized yet)
+    uint32_t key_space_ = 0;
 
-    static_assert(NUM_SHADING_BUCKETS <= BUCKET_SCRATCH_BINS, "bucket scratch must cover every shading bucket");
+    static_assert(BUCKET_SCRATCH_SIZE == NUM_SHADING_BUCKETS + 1,
+                  "bucket scratch holds one range offset per bucket + the grand total");
 
     Buffer temp_cache_data_buf_, temp_lock_buf_;
 
@@ -287,12 +290,17 @@ class Renderer : public RendererBase {
                           const environment_t &env, const Buffer &counters, int counter_index, const Buffer &hits,
                           const Buffer &rays, const Buffer *sort_perm, const scene_data_t &sc_data,
                           const Buffer &rand_seq, uint32_t rand_seed, int iteration, Span<const ImageAtlas> tex_atlases,
-                          const BindlessTexData &bindless_tex, const Buffer &inout_scratch, const Buffer &out_keys,
+                          const BindlessTexData &bindless_tex, const Buffer &inout_grid, const Buffer &out_keys,
                           const Buffer &out_sky_rays, const Buffer &out_mix_weights, bool cache_update);
-    void kernel_BucketScan(CommandBuffer cmd_buf, const Buffer &inout_scratch, const Buffer &out_indir_args);
+    void kernel_BucketScan(CommandBuffer cmd_buf, const Buffer &inout_scratch, const Buffer &inout_grid,
+                           const Buffer &out_indir_args, const Buffer &out_perm);
     void kernel_BucketScatter(CommandBuffer cmd_buf, const Buffer &indir_args, int indir_args_index,
-                              const Buffer &counters, int counter_index, const Buffer &keys,
-                              const Buffer &inout_scratch, const Buffer &out_perm);
+                              const Buffer &counters, int counter_index, const Buffer &keys, const Buffer &inout_grid,
+                              const Buffer &out_perm);
+    // The (bucket, key) grid and the perm's pad slack scale with the scene's material/light counts,
+    // so they are sized (and re-sized) from the scene, not from the resolution.
+    void EnsureBucketPartition_(uint32_t materials_count);
+    uint32_t BucketPermEntries_() const;
     void kernel_MixIncremental(CommandBuffer cmd_buf, float mix_factor, float half_mix_factor, const rect_t &rect,
                                int iteration, float exposure, const Image &temp_img, const Image &temp_base_color,
                                const Image &temp_depth_normals, const Image &req_samples, const Image &out_full_img,
@@ -431,6 +439,10 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
         return;
     }
 
+    // must precede BucketPermEntries_() below: it sizes bucket_perm_buf_ from w_/h_
+    w_ = w;
+    h_ = h;
+
     const int num_pixels = w * h;
 
     { // Frame images
@@ -504,7 +516,8 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
         Buffer{"Sort Indices #1", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
 
     bucket_keys_buf_ = Buffer{"Bucket Keys", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
-    bucket_perm_buf_ = Buffer{"Bucket Perm", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * num_pixels)};
+    bucket_perm_buf_ =
+        Buffer{"Bucket Perm", ctx_.get(), eBufType::Storage, uint32_t(sizeof(uint32_t) * BucketPermEntries_())};
     bucket_mix_weights_buf_ =
         Buffer{"Bucket Mix Weights", ctx_.get(), eBufType::Storage, uint32_t(sizeof(float) * num_pixels)};
 
@@ -518,9 +531,6 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
         }
     }
 
-    w_ = w;
-    h_ = h;
-
     if (unet_tensors_heap_) {
         CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
         UpdateUNetFilterMemory(cmd_buf);
@@ -528,6 +538,32 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
     }
 
     Clear(color_rgba_t{});
+}
+
+inline uint32_t Ray::NS::Renderer::BucketPermEntries_() const {
+    // every used (bucket, key) cell pads up to a whole invocation: at most pad_unit-1 slots per cell
+    return w_ * h_ + (BUCKET_PAD_UNIT - 1u) * NUM_SHADING_BUCKETS * key_space_;
+}
+
+inline void Ray::NS::Renderer::EnsureBucketPartition_(const uint32_t materials_count) {
+    // keys are material indices; the non-material buckets all key 0, so the grid row is material-sized
+    assert(materials_count < (1u << 14) && "material keys must fit the 14-bit tri_materials packing");
+    const uint32_t key_space = materials_count + 1;
+    if (key_space <= key_space_) {
+        return;
+    }
+
+    // grown generously: a scene adds materials while it loads, and a resize is a queue drain
+    key_space_ = round_up(key_space, 256u);
+    const uint32_t grid_size = 2u * key_space_ * NUM_SHADING_BUCKETS * uint32_t(sizeof(uint32_t));
+
+    bucket_grid_buf_ = Buffer{"Bucket Grid", ctx_.get(), eBufType::Storage, grid_size};
+    bucket_perm_buf_.Resize(uint32_t(sizeof(uint32_t) * BucketPermEntries_()));
+
+    CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
+    // the key pass atomicAdd's into the histogram, so it must start zeroed
+    bucket_grid_buf_.Fill(0, grid_size, 0, cmd_buf);
+    EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
 }
 
 inline void Ray::NS::Renderer::UpdateFilterTable(CommandBuffer cmd_buf, const ePixelFilter filter, float filter_width) {

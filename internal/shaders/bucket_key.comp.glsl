@@ -67,8 +67,8 @@ layout(std430, binding = MATERIAL_BUCKETS_BUF_SLOT) readonly buffer MaterialBuck
     uint g_material_buckets[];
 };
 
-layout(std430, binding = BUCKET_SCRATCH_BUF_SLOT) buffer BucketScratch {
-    uint g_bucket_scratch[];
+layout(std430, binding = BUCKET_GRID_BUF_SLOT) buffer BucketGrid {
+    uint g_bucket_grid[];
 };
 
 layout(std430, binding = OUT_KEYS_BUF_SLOT) writeonly buffer OutKeys {
@@ -155,6 +155,7 @@ void main() {
     if (index >= g_counters[g_params.counter])
         return;
 
+    const int cells = g_params.key_space * NUM_SHADING_BUCKETS;
     const hit_data_t inter = g_hits[index];
     // hits are slot-space; secondary rays arrive permuted, like the shade pass reads them
     #if PRIMARY
@@ -176,6 +177,8 @@ void main() {
         #endif
             bucket = BUCKET_SKY_SIMPLE;
     } else if (inter.obj_index < 0) {
+        // one cell for all area lights: the body takes its light record from the hit, and a scene can
+        // hold one tri-light per emissive triangle (bistro_night: 65k), which the grid cannot afford
         bucket = BUCKET_AREA_LIGHT;
     } else {
         const bool is_backfacing = (inter.prim_index < 0);
@@ -225,10 +228,10 @@ void main() {
                 while (mat.type == MixNode) {
                     float mix_val = mat.tangent_rotation_or_strength;
                     if (mat.textures[BASE_TEXTURE] != 0xffffffff) {
-                        mix_val *= SampleBilinear(mat.textures[BASE_TEXTURE], uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
+                        mix_val *= SampleBilinear_NonUniform(mat.textures[BASE_TEXTURE], uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
                     }
 
-                    const float eta = is_backfacing ? (ext_ior / mat.ior) : (mat.ior / ext_ior);
+                    const float eta = is_backfacing ? (ext_ior / max(mat.ior, FLT_EPS)) : (mat.ior / max(ext_ior, FLT_EPS));
                     const float RR = mat.ior != 0.0 ? fresnel_dielectric_cos(dot(I, N), eta) : 1.0;
 
                     mix_val *= saturate(RR);
@@ -253,8 +256,14 @@ void main() {
         }
     }
 
-    g_out_keys[index] = (uint(bucket) << BUCKET_KEY_SHIFT) | (mat_index & MATERIAL_INDEX_BITS);
-    atomicAdd(g_bucket_scratch[BUCKET_SCRATCH_COUNTS_OFF + bucket], 1u);
+    // an out-of-range bucket (a 11th eShadingNode, a mis-derived LUT entry) must not index the grid
+    if (bucket >= NUM_SHADING_BUCKETS) {
+        bucket = BUCKET_VOID;
+    }
+
+    const uint key = mat_index & MATERIAL_INDEX_BITS;
+    g_out_keys[index] = (uint(bucket) << BUCKET_KEY_SHIFT) | key;
+    atomicAdd(g_bucket_grid[BUCKET_GRID_HIST_REGION * cells + bucket * uint(g_params.key_space) + key], 1u);
     g_mix_weights[index] = mix_weight;
 
     #if SKY_LIST

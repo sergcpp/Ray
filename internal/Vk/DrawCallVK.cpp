@@ -11,18 +11,21 @@
 
 VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayout layout, Span<const Binding> bindings,
                                               DescrMultiPoolAlloc *descr_alloc, ILog *log) {
-    VkDescriptorImageInfo sampler_infos[16] = {};
-    VkDescriptorImageInfo img_sampler_infos[16] = {};
-    VkDescriptorImageInfo img_storage_infos[16] = {};
-    VkDescriptorBufferInfo ubuf_infos[16] = {};
-    VkDescriptorBufferInfo sbuf_infos[32] = {};
-    VkWriteDescriptorSetAccelerationStructureKHR desc_tlas_infos[16] = {};
+    // sized by the allocator's quantized pool capacity (DescriptorPoolVK.h); an out-of-bounds write
+    // here would happen before the allocator's cap assert can run
+    VkDescriptorImageInfo sampler_infos[DescrPoolCapacity(MaxSamplerCount)] = {};
+    VkDescriptorImageInfo img_sampler_infos[DescrPoolCapacity(MaxImgSamplerCount)] = {};
+    VkDescriptorImageInfo img_storage_infos[DescrPoolCapacity(MaxStoreImgCount)] = {};
+    VkDescriptorBufferInfo ubuf_infos[DescrPoolCapacity(MaxUBufCount)] = {};
+    VkDescriptorBufferInfo sbuf_infos[DescrPoolCapacity(MaxSBufCount)] = {};
+    VkWriteDescriptorSetAccelerationStructureKHR desc_tlas_infos[DescrPoolCapacity(MaxAccCount)] = {};
     DescrSizes descr_sizes;
 
     SmallVector<VkWriteDescriptorSet, 48> descr_writes;
 
     for (const auto &b : bindings) {
         if (b.trg == eBindTarget::Tex || b.trg == eBindTarget::TexSampled) {
+            assert(descr_sizes.img_sampler_count < MaxImgSamplerCount);
             auto &info = img_sampler_infos[descr_sizes.img_sampler_count++];
             if (b.trg == eBindTarget::TexSampled) {
                 info.sampler = b.handle.tex->handle().sampler;
@@ -46,6 +49,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
         } else if (b.trg == eBindTarget::TexArray || b.trg == eBindTarget::TexArraySampled) {
             const uint32_t start_pos = descr_sizes.img_sampler_count;
             for (int i = 0; i < b.handle.count; ++i) {
+                assert(descr_sizes.img_sampler_count < MaxImgSamplerCount);
                 auto &info = img_sampler_infos[descr_sizes.img_sampler_count++];
                 if (b.trg == eBindTarget::TexArraySampled) {
                     info.sampler = b.handle.tex_arr[i].vk_sampler();
@@ -64,6 +68,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
             new_write.descriptorCount = uint32_t(b.handle.count);
             new_write.pImageInfo = &img_sampler_infos[start_pos];
         } else if (b.trg == eBindTarget::UBuf) {
+            assert(descr_sizes.ubuf_count < DescrPoolCapacity(MaxUBufCount));
             auto &ubuf = ubuf_infos[descr_sizes.ubuf_count++];
             ubuf.buffer = b.handle.buf->vk_handle();
             ubuf.offset = b.offset;
@@ -77,6 +82,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
             new_write.descriptorCount = 1;
             new_write.pBufferInfo = &ubuf;
         } else if (b.trg == eBindTarget::SBufRO || b.trg == eBindTarget::SBufRW) {
+            assert(descr_sizes.sbuf_count < MaxSBufCount);
             auto &sbuf = sbuf_infos[descr_sizes.sbuf_count++];
             sbuf.buffer = b.handle.buf->vk_handle();
             sbuf.offset = b.offset;
@@ -90,6 +96,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
             new_write.descriptorCount = 1;
             new_write.pBufferInfo = &sbuf;
         } else if (b.trg == eBindTarget::Image) {
+            assert(descr_sizes.store_img_count < DescrPoolCapacity(MaxStoreImgCount));
             auto &info = img_storage_infos[descr_sizes.store_img_count++];
             info.sampler = b.handle.tex->handle().sampler;
             if (IsDepthStencilFormat(b.handle.tex->params.format)) {
@@ -108,6 +115,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
             new_write.descriptorCount = 1;
             new_write.pImageInfo = &info;
         } else if (b.trg == eBindTarget::Sampler) {
+            assert(descr_sizes.sampler_count < DescrPoolCapacity(MaxSamplerCount));
             auto &info = sampler_infos[descr_sizes.sampler_count++];
             info.sampler = b.handle.sampler->vk_handle();
 
@@ -119,6 +127,7 @@ VkDescriptorSet Ray::Vk::PrepareDescriptorSet(Context *ctx, VkDescriptorSetLayou
             new_write.descriptorCount = 1;
             new_write.pImageInfo = &info;
         } else if (b.trg == eBindTarget::AccStruct) {
+            assert(descr_sizes.acc_count < DescrPoolCapacity(MaxAccCount));
             auto &info = desc_tlas_infos[descr_sizes.acc_count++];
             info = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
             info.pAccelerationStructures = &b.handle.acc_struct->vk_handle();

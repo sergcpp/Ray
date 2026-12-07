@@ -1,5 +1,6 @@
 #include "ShadeRef.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "RadCacheRef.h"
@@ -1585,7 +1586,7 @@ ShadeSurface(const pass_settings_t &ps, const float limits[2], const eSpatialCac
         return color_rgba_t{};
     }
     // the key only routes real geometry hits here, so the material table cannot be empty
-    assert(sc.materials.data() != nullptr);
+    assert(sc.materials != nullptr);
 
     surface_t surf = {};
     surf.P = ro + inter.t * I;
@@ -2103,12 +2104,12 @@ static const material_t *resolve_mix_chain(const hit_data_t &inter, const ray_da
         mix_val *= Ray::saturate(RR);
 
         if (chain_rand > mix_val) {
-            mix_weight *= (mat->flags & MAT_FLAG_MIX_ADD) ? 1.0f / (1.0f - mix_val) : 1.0f;
+            mix_weight *= (mat->flags & MAT_FLAG_MIX_ADD) ? 1.0f / fmaxf(1.0f - mix_val, FLT_EPS) : 1.0f;
 
             mat = &sc.materials[mat->textures[MIX_MAT1]];
             chain_rand = (chain_rand - mix_val) / fmaxf(1.0f - mix_val, FLT_EPS);
         } else {
-            mix_weight *= (mat->flags & MAT_FLAG_MIX_ADD) ? 1.0f / mix_val : 1.0f;
+            mix_weight *= (mat->flags & MAT_FLAG_MIX_ADD) ? 1.0f / fmaxf(mix_val, FLT_EPS) : 1.0f;
 
             mat = &sc.materials[mat->textures[MIX_MAT2]];
             chain_rand = chain_rand / fmaxf(mix_val, FLT_EPS);
@@ -2137,6 +2138,8 @@ static int get_hit_bucket(const hit_data_t &inter, const ray_data_t &ray, eSpati
         return BUCKET_SKY_SIMPLE;
     }
     if (inter.obj_index < 0) {
+        // one cell for all area lights: the body takes its light record from the hit, and a scene can
+        // hold one tri-light per emissive triangle (bistro_night: 65k), which the grid cannot afford
         return BUCKET_AREA_LIGHT;
     }
 
@@ -2167,7 +2170,7 @@ void Ray::Ref::ComputeHitBuckets(Span<const hit_data_t> inters, Span<const ray_d
                                  eSpatialCacheMode cache_mode, const scene_data_t &sc,
                                  const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                                  const uint32_t rand_seed, const int iteration, Span<uint32_t> out_keys,
-                                 Span<float> out_mix_weights, uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+                                 Span<float> out_mix_weights, uint32_t out_hist[], const uint32_t key_space) {
     assert(inters.size() == rays.size() && out_keys.size() == rays.size() && out_mix_weights.size() == rays.size());
     for (uint32_t i = 0, n = uint32_t(rays.size()); i < n; ++i) {
         uint32_t mat_index = 0;
@@ -2175,39 +2178,67 @@ void Ray::Ref::ComputeHitBuckets(Span<const hit_data_t> inters, Span<const ray_d
         const int bucket = get_hit_bucket(inters[i], rays[i], cache_mode, sc, textures, rand_seq, rand_seed, iteration,
                                           &mat_index, &mix_weight);
         assert(bucket >= 0 && bucket < NUM_SHADING_BUCKETS);
+        assert(mat_index < key_space);
         out_mix_weights[i] = mix_weight;
         out_keys[i] = (uint32_t(bucket) << BUCKET_KEY_SHIFT) | (mat_index & MATERIAL_INDEX_BITS);
-        out_counts[bucket]++;
+        out_hist[bucket * key_space + (mat_index & MATERIAL_INDEX_BITS)]++;
     }
 }
 
-void Ray::Ref::BuildBucketPermutation(Span<const uint32_t> keys, const uint32_t counts[NUM_SHADING_BUCKETS],
+void Ray::Ref::BuildBucketPermutation(Span<const uint32_t> keys, uint32_t hist[], const uint32_t key_space,
                                       Span<uint32_t> perm, uint32_t out_offsets[NUM_SHADING_BUCKETS + 1],
                                       uint32_t pad_to, uint32_t sentinel_lane) {
+    // Counting sort on (bucket, key): each cell's range padded to pad_to, so pads are bounded by
+    // (pad_to - 1) per USED key - independent of the ray count - and one invocation sees one key.
     out_offsets[0] = 0;
     for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
-        // pad_to > 1 aligns every range to a whole ray packet, so the SIMD shade can slice it
-        const uint32_t v = out_offsets[b] + counts[b];
-        out_offsets[b + 1] = pad_to > 1 ? ((v + pad_to - 1) / pad_to) * pad_to : v;
+        uint32_t cur = out_offsets[b];
+        for (uint32_t k = 0; k < key_space; ++k) {
+            const uint32_t n = hist[b * key_space + k];
+            hist[b * key_space + k] = cur; // the count is spent: the cell becomes its scatter cursor
+            cur += ((n + pad_to - 1) / pad_to) * pad_to;
+        }
+        out_offsets[b + 1] = cur;
     }
     assert(out_offsets[NUM_SHADING_BUCKETS] <= uint32_t(perm.size()) && keys.size() <= perm.size());
+    const uint32_t perm_end = out_offsets[NUM_SHADING_BUCKETS];
 
-    uint32_t cursors[NUM_SHADING_BUCKETS];
-    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
-        cursors[b] = out_offsets[b];
-    }
-    // padding slots read the neutral slot; every real slot is overwritten by the scatter below
-    for (uint32_t i = 0, n = uint32_t(perm.size()); i < n; ++i) {
+    // unwritten slots are padding: the cursors only visit the real lanes of each range
+    for (uint32_t i = 0; i < perm_end; ++i) {
         perm[i] = sentinel_lane;
     }
-    // stable scatter (ascending source order per bucket) keeps firefly counts reproducible
+    // ascending source order inside a range keeps firefly counts reproducible
     for (uint32_t i = 0, n = uint32_t(keys.size()); i < n; ++i) {
         const uint32_t bucket = keys[i] >> BUCKET_KEY_SHIFT;
         if (bucket == BUCKET_NONE) {
             continue; // SIMD key pass marker: the lane is dropped, not shaded
         }
-        perm[cursors[bucket]++] = i;
+        perm[hist[bucket * key_space + (keys[i] & MATERIAL_INDEX_BITS)]++] = i;
     }
+
+#ifndef NDEBUG
+    // CPU twin of RAY_BUCKET_VERIFY: the layout contract the shade's uniform fast path relies on.
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        assert(out_offsets[b] % pad_to == 0 && (out_offsets[b + 1] - out_offsets[b]) % pad_to == 0);
+        for (uint32_t i = out_offsets[b], end = out_offsets[b + 1]; i < end; i += pad_to) {
+            bool any_real = false, have_key = false;
+            uint32_t inv_key = 0;
+            for (uint32_t j = i, iend = i + pad_to; j < iend; ++j) {
+                if (perm[j] == sentinel_lane) {
+                    continue;
+                }
+                any_real = true;
+                // one invocation lies in one (bucket, key) range; a whole-pad invocation would break
+                // GatherRays' early exit on the padded run
+                assert(keys[perm[j]] >> BUCKET_KEY_SHIFT == uint32_t(b));
+                assert(!have_key || (keys[perm[j]] & MATERIAL_INDEX_BITS) == inv_key);
+                inv_key = keys[perm[j]] & MATERIAL_INDEX_BITS;
+                have_key = true;
+            }
+            assert(any_real);
+        }
+    }
+#endif
 }
 
 namespace Ray::Ref {

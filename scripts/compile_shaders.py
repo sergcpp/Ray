@@ -410,8 +410,7 @@ def main():
     # Per-bucket shade permutations (primary and secondary): BUCKET == bucket id (Constants.inl).
     # The key pass resolves the material chain (Mix roots included) so the arm chain folds, and the
     # area-light (8) / simple-sky (10) buckets shade without the surface prologue. No variant for
-    # 4 (Mix: resolved by the key) or 7 (deferred sky: shade_sky pass); void (9) exists only in the
-    # cache-Update axis, where the deposit kernel records the hit so the lane must store black.
+    # 4 (Mix: resolved by the key).
     for bucket in (0, 1, 2, 3, 5, 6, 8, 10):
         for bindless in (0, 1):
             binding = "bindless" if bindless else "atlas"
@@ -423,6 +422,19 @@ def main():
                 compile_shader_async(src_name="shade.comp.glsl",
                                      spv_name="shade_%s_%s_cache_query_bucket%d.comp.spv" % (pass_name, binding, bucket),
                                      defines="-DPRIMARY=%d -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DBUCKET=%d" % (primary, bindless, bucket))
+
+    # Zero buckets, primary image pass only: deferred-sky (7) and void (9) lanes shade nothing, but
+    # the primary store IS the sample base - without it shade_sky adds the sky onto stale temp
+    # scratch and the guide-feature temps keep their previous content. Secondaries load-add.
+    for bucket in (7, 9):
+        for bindless in (0, 1):
+            binding = "bindless" if bindless else "atlas"
+            compile_shader_async(src_name="shade.comp.glsl",
+                                 spv_name="shade_primary_%s_bucket%d.comp.spv" % (binding, bucket),
+                                 defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DBUCKET=%d" % (bindless, bucket))
+            compile_shader_async(src_name="shade.comp.glsl",
+                                 spv_name="shade_primary_%s_cache_query_bucket%d.comp.spv" % (binding, bucket),
+                                 defines="-DPRIMARY=1 -DINDIRECT=1 -DBINDLESS=%d -DOUTPUT_BASE_COLOR=1 -DOUTPUT_DEPTH_NORMALS=1 -DCACHE_QUERY=1 -DBUCKET=%d" % (bindless, bucket))
 
     for bucket in (0, 1, 2, 3, 5, 6, 8, 9, 10):
         for bindless in (0, 1):

@@ -138,7 +138,9 @@ namespace Mtl {
 #include "shaders/output/shade_primary_atlas_bucket3.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_bucket5.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_bucket6.comp.metallib.inl"
+#include "shaders/output/shade_primary_atlas_bucket7.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_bucket8.comp.metallib.inl"
+#include "shaders/output/shade_primary_atlas_bucket9.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket0.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket1.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket10.comp.metallib.inl"
@@ -146,7 +148,9 @@ namespace Mtl {
 #include "shaders/output/shade_primary_atlas_cache_query_bucket3.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket5.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket6.comp.metallib.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket7.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_query_bucket8.comp.metallib.inl"
+#include "shaders/output/shade_primary_atlas_cache_query_bucket9.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_update_bucket0.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_update_bucket1.comp.metallib.inl"
 #include "shaders/output/shade_primary_atlas_cache_update_bucket10.comp.metallib.inl"
@@ -163,7 +167,9 @@ namespace Mtl {
 #include "shaders/output/shade_primary_bindless_bucket3.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_bucket5.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_bucket6.comp.metallib.inl"
+#include "shaders/output/shade_primary_bindless_bucket7.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_bucket8.comp.metallib.inl"
+#include "shaders/output/shade_primary_bindless_bucket9.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket0.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket1.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket10.comp.metallib.inl"
@@ -171,7 +177,9 @@ namespace Mtl {
 #include "shaders/output/shade_primary_bindless_cache_query_bucket3.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket5.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket6.comp.metallib.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket7.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_query_bucket8.comp.metallib.inl"
+#include "shaders/output/shade_primary_bindless_cache_query_bucket9.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_update_bucket0.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_update_bucket1.comp.metallib.inl"
 #include "shaders/output/shade_primary_bindless_cache_update_bucket10.comp.metallib.inl"
@@ -247,7 +255,11 @@ void BindBindlessExtra(Context &ctx, CommandBuffer cmd_buf, const Pipeline &pipe
                        const BindlessTexData &bindless_tex, SmallVector<Binding, 32> & /*bindings*/) {
     assert(bindless_tex.arg_buf[0] && bindless_tex.encoder);
     const MslBindingDesc *d = pipeline.descr_array();
-    assert(d);
+    if (d == nullptr) {
+        // a body that never samples (the bucket 7/9 zero bodies) dead-strips the arg table - no
+        // kernel arg to point at; BindAll skips those variants' other bindings the same way
+        return;
+    }
     MTL::ComputeCommandEncoder *enc = ctx.ComputeEncoder(cmd_buf);
     // Re-encode per dispatch into the *current frame's* table: a once-encoded table goes stale and
     // a single shared table is rewritten by a later frame while an earlier CB still reads it.
@@ -393,6 +405,8 @@ void Ray::Mtl::Renderer::Clear(const color_rgba_t &c) {
 
 void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &region) {
     const auto &s = dynamic_cast<const Mtl::Scene &>(scene);
+    // the partition grid and the perm pad slack scale with the scene, not the resolution
+    EnsureBucketPartition_(uint32_t(s.material_buckets_.size()));
 
     float root_min[3], cell_size[3];
     for (int i = 0; i < 3; ++i) {
@@ -574,10 +588,10 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
         DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition (Primary)");
         kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_, prim_rays_buf_,
                          nullptr, sc_data, random_seq_buf_, rand_seed, region.iteration, s.tex_atlases_,
-                         s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
+                         s.bindless_tex_data_, bucket_grid_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
                          bucket_mix_weights_buf_, false);
-        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
-        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_scratch_buf_,
+        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, bucket_grid_buf_, indir_args_buf_[0], bucket_perm_buf_);
+        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_grid_buf_,
                              bucket_perm_buf_);
     }
 
@@ -586,9 +600,9 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
         DebugMarker _(ctx_.get(), cmd_buf, "ShadePrimaryHits");
         bool first_bucket_dispatch = true;
         for (int bucket = 0; bucket < NUM_SHADING_BUCKETS; ++bucket) {
-            // deferred-sky lanes are shaded by shade_sky (the key pass builds the list), void
-            // lanes contribute zero and Mix roots were resolved by the key - all skip the dispatch
-            if (bucket == BUCKET_SKY_DEFERRED || bucket == BUCKET_VOID || bucket == BUCKET_MIX) {
+            // Mix roots were resolved by the key. Deferred-sky (7) and void (9) lanes shade nothing,
+            // but their store is the sample base: without it shade_sky adds the sky onto stale temp
+            if (bucket == BUCKET_MIX) {
                 continue;
             }
             kernel_ShadePrimaryHits(
@@ -659,11 +673,11 @@ void Ray::Mtl::Renderer::RenderScene(const SceneBase &scene, RegionContext &regi
             DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition");
             kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_,
                              secondary_rays_buf_, &sort_perm, sc_data, random_seq_buf_, rand_seed, region.iteration,
-                             s.tex_atlases_, s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, sky_rays_buf,
+                             s.tex_atlases_, s.bindless_tex_data_, bucket_grid_buf_, bucket_keys_buf_, sky_rays_buf,
                              bucket_mix_weights_buf_, false);
-            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
-            kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_,
-                                 bucket_scratch_buf_, bucket_perm_buf_);
+            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, bucket_grid_buf_, indir_args_buf_[0], bucket_perm_buf_);
+            kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_grid_buf_,
+                                 bucket_perm_buf_);
         }
 
         timestamps_[ctx_->backend_frame].secondary_trace.push_back(ctx_->WriteTimestamp(cmd_buf, false));
@@ -1020,6 +1034,8 @@ void Ray::Mtl::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContex
     }
 
     const auto &s = dynamic_cast<const Mtl::Scene &>(scene);
+    // the partition grid and the perm pad slack scale with the scene, not the resolution
+    EnsureBucketPartition_(uint32_t(s.material_buckets_.size()));
 
     ++region.cache_iteration;
 
@@ -1147,10 +1163,10 @@ void Ray::Mtl::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContex
         DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition (Primary)");
         kernel_BucketKey(cmd_buf, indir_args_buf_[0], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_, prim_rays_buf_,
                          nullptr, sc_data, random_seq_buf_, rand_seed, region.cache_iteration, s.tex_atlases_,
-                         s.bindless_tex_data_, bucket_scratch_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
+                         s.bindless_tex_data_, bucket_grid_buf_, bucket_keys_buf_, ray_hashes_bufs_[0],
                          bucket_mix_weights_buf_, true);
-        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[0]);
-        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_scratch_buf_,
+        kernel_BucketScan(cmd_buf, bucket_scratch_buf_, bucket_grid_buf_, indir_args_buf_[0], bucket_perm_buf_);
+        kernel_BucketScatter(cmd_buf, indir_args_buf_[0], 6, counters_buf_, 1, bucket_keys_buf_, bucket_grid_buf_,
                              bucket_perm_buf_);
     }
 
@@ -1217,11 +1233,11 @@ void Ray::Mtl::Renderer::UpdateSpatialCache(const SceneBase &scene, RegionContex
             DebugMarker _(ctx_.get(), cmd_buf, "Bucket Partition");
             kernel_BucketKey(cmd_buf, indir_args_buf_[1], 0, sc_data.env, counters_buf_, 1, prim_hits_buf_,
                              secondary_rays_buf_, &sort_perm, sc_data, random_seq_buf_, rand_seed,
-                             region.cache_iteration, s.tex_atlases_, s.bindless_tex_data_, bucket_scratch_buf_,
+                             region.cache_iteration, s.tex_atlases_, s.bindless_tex_data_, bucket_grid_buf_,
                              bucket_keys_buf_, ray_hashes_bufs_[1 - perm_index], bucket_mix_weights_buf_, true);
-            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, indir_args_buf_[1]);
-            kernel_BucketScatter(cmd_buf, indir_args_buf_[1], 6, counters_buf_, 1, bucket_keys_buf_,
-                                 bucket_scratch_buf_, bucket_perm_buf_);
+            kernel_BucketScan(cmd_buf, bucket_scratch_buf_, bucket_grid_buf_, indir_args_buf_[1], bucket_perm_buf_);
+            kernel_BucketScatter(cmd_buf, indir_args_buf_[1], 6, counters_buf_, 1, bucket_keys_buf_, bucket_grid_buf_,
+                                 bucket_perm_buf_);
         }
 
         { // shade secondary hits: one indirect dispatch per bucket range
@@ -1591,10 +1607,12 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
          internal_shaders_output_shade_primary_atlas_bucket5_comp_metallib},
         {internal_shaders_output_shade_primary_bindless_bucket6_comp_metallib,
          internal_shaders_output_shade_primary_atlas_bucket6_comp_metallib},
-        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_primary_bindless_bucket7_comp_metallib,
+         internal_shaders_output_shade_primary_atlas_bucket7_comp_metallib}, // zero base for shade_sky
         {internal_shaders_output_shade_primary_bindless_bucket8_comp_metallib,
          internal_shaders_output_shade_primary_atlas_bucket8_comp_metallib},
-        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_primary_bindless_bucket9_comp_metallib,
+         internal_shaders_output_shade_primary_atlas_bucket9_comp_metallib}, // zero, stored as the base
         {internal_shaders_output_shade_primary_bindless_bucket10_comp_metallib,
          internal_shaders_output_shade_primary_atlas_bucket10_comp_metallib}};
     static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_query_primary[NUM_SHADING_BUCKETS] = {
@@ -1611,25 +1629,27 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
          internal_shaders_output_shade_primary_atlas_cache_query_bucket5_comp_metallib},
         {internal_shaders_output_shade_primary_bindless_cache_query_bucket6_comp_metallib,
          internal_shaders_output_shade_primary_atlas_cache_query_bucket6_comp_metallib},
-        {}, // bucket 7 (deferred sky): shaded by the shade_sky pass off the key list
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket7_comp_metallib,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket7_comp_metallib}, // zero base for shade_sky
         {internal_shaders_output_shade_primary_bindless_cache_query_bucket8_comp_metallib,
          internal_shaders_output_shade_primary_atlas_cache_query_bucket8_comp_metallib},
-        {}, // bucket 9 (void): zero contribution, never dispatched
+        {internal_shaders_output_shade_primary_bindless_cache_query_bucket9_comp_metallib,
+         internal_shaders_output_shade_primary_atlas_cache_query_bucket9_comp_metallib}, // zero, stored as the base
         {internal_shaders_output_shade_primary_bindless_cache_query_bucket10_comp_metallib,
          internal_shaders_output_shade_primary_atlas_cache_query_bucket10_comp_metallib}};
     static const std::string_view bucket_names_plain_primary[NUM_SHADING_BUCKETS] = {
         "Shade (Primary) (Bucket Diffuse)",    "Shade (Primary) (Bucket Glossy)",
         "Shade (Primary) (Bucket Refractive)", "Shade (Primary) (Bucket Emissive)",
         "Shade (Primary) (Bucket Mix)",        "Shade (Primary) (Bucket Transparent)",
-        "Shade (Primary) (Bucket Principled)", "",
-        "Shade (Primary) (Bucket Area Light)", "",
+        "Shade (Primary) (Bucket Principled)", "Shade (Primary) (Bucket Sky Deferred)",
+        "Shade (Primary) (Bucket Area Light)", "Shade (Primary) (Bucket Void)",
         "Shade (Primary) (Bucket Sky Simple)"};
     static const std::string_view bucket_names_query_primary[NUM_SHADING_BUCKETS] = {
         "Shade (Primary) (Cache Query) (Bucket Diffuse)",    "Shade (Primary) (Cache Query) (Bucket Glossy)",
         "Shade (Primary) (Cache Query) (Bucket Refractive)", "Shade (Primary) (Cache Query) (Bucket Emissive)",
         "Shade (Primary) (Cache Query) (Bucket Mix)",        "Shade (Primary) (Cache Query) (Bucket Transparent)",
-        "Shade (Primary) (Cache Query) (Bucket Principled)", "",
-        "Shade (Primary) (Cache Query) (Bucket Area Light)", "",
+        "Shade (Primary) (Cache Query) (Bucket Principled)", "Shade (Primary) (Cache Query) (Bucket Sky Deferred)",
+        "Shade (Primary) (Cache Query) (Bucket Area Light)", "Shade (Primary) (Cache Query) (Bucket Void)",
         "Shade (Primary) (Cache Query) (Bucket Sky Simple)"};
     static const std::pair<Span<const uint8_t>, Span<const uint8_t>> bucket_blobs_update[NUM_SHADING_BUCKETS] = {
         {internal_shaders_output_shade_secondary_bindless_cache_update_bucket0_comp_metallib,
@@ -1732,6 +1752,13 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
         shaders_to_init.emplace_back(sh_.shade_secondary_cache_query_bucket[b], bucket_names_query[b],
                                      PickShader(bucket_blobs_query[b].first, bucket_blobs_query[b].second),
                                      eShaderType::Comp, false);
+    }
+    // the primary pass also compiles the zero buckets: their store is the sample base that
+    // shade_sky adds the deferred sky onto, and where the feature temps get their zero-store
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX) {
+            continue;
+        }
         shaders_to_init.emplace_back(
             sh_.shade_primary_bucket[b], bucket_names_plain_primary[b],
             PickShader(bucket_blobs_plain_primary[b].first, bucket_blobs_plain_primary[b].second), eShaderType::Comp,
@@ -1810,6 +1837,11 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
             Program{bucket_names_plain[b], ctx_.get(), &sh_.shade_secondary_bucket[b], log};
         prog_.shade_secondary_cache_query_bucket[b] =
             Program{bucket_names_query[b], ctx_.get(), &sh_.shade_secondary_cache_query_bucket[b], log};
+    }
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX) {
+            continue;
+        }
         prog_.shade_primary_bucket[b] =
             Program{bucket_names_plain_primary[b], ctx_.get(), &sh_.shade_primary_bucket[b], log};
         prog_.shade_primary_cache_query_bucket[b] =
@@ -1871,6 +1903,11 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
             continue;
         }
         pipelines_to_init.emplace_back(pi_.shade_secondary_bucket[b], prog_.shade_secondary_bucket[b], -1, false);
+    }
+    for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+        if (b == BUCKET_MIX) {
+            continue;
+        }
         pipelines_to_init.emplace_back(pi_.shade_primary_bucket[b], prog_.shade_primary_bucket[b], -1, false);
     }
     if (use_spatial_cache_) {
@@ -1881,6 +1918,11 @@ bool Ray::Mtl::Renderer::InitPipelines(ILog *log,
             }
             pipelines_to_init.emplace_back(pi_.shade_secondary_cache_query_bucket[b],
                                            prog_.shade_secondary_cache_query_bucket[b], -1, false);
+        }
+        for (int b = 0; b < NUM_SHADING_BUCKETS; ++b) {
+            if (b == BUCKET_MIX) {
+                continue;
+            }
             pipelines_to_init.emplace_back(pi_.shade_primary_cache_query_bucket[b],
                                            prog_.shade_primary_cache_query_bucket[b], -1, false);
         }

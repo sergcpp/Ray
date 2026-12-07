@@ -119,25 +119,19 @@ void Sample_PrincipledNode(const pass_settings_t &ps, const ray_data_t &ray, con
                            ray_data_t &new_ray);
 
 // Shade
-// Bucket keys + permutation for per-type shading invocation. Keys come from static scene data only
-// (tri_materials + material type); a Mix-rooted hit has its chain resolved here, so the shade body never
-// runtime-switches on material type and out_mix_weights carries the chain weight. out_counts must be
-// pre-zeroed; ComputeHitBuckets only adds into it.
-// cache_mode decides whether a miss defers sky: the Update pass never does (its miss radiance feeds
-// cache propagation inline), so it must not key the zero-radiance SKY_DEFERRED bucket.
+// Per-lane bucket keys + the flat (bucket * key_space + key) counter grid: pre-zeroed, add-only, like the
+// GPU counter buffer. Key = material index; every non-material bucket keys 0; Mix chains resolve here.
 void ComputeHitBuckets(Span<const hit_data_t> inters, Span<const ray_data_t> rays, eSpatialCacheMode cache_mode,
                        const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                        uint32_t rand_seed, int iteration, Span<uint32_t> out_keys, Span<float> out_mix_weights,
-                       uint32_t out_counts[NUM_SHADING_BUCKETS]);
-// rays/hits are never moved - perm[] is the fetch order (perm[dest] = source index, stable per bucket).
-// pad_to aligns each bucket range to a ray packet (the SIMD shade reads whole packets); pad slots carry
-// sentinel_lane, a neutral source slot (mask == 0, v < 0).
-void BuildBucketPermutation(Span<const uint32_t> keys, const uint32_t counts[NUM_SHADING_BUCKETS], Span<uint32_t> perm,
+                       uint32_t out_hist[], uint32_t key_space);
+// Counting sort into perm[] (fetch order, rays/hits never moved): every (bucket, key) range is contiguous,
+// slot-ascending and padded to pad_to, so one aligned shade invocation sees one key. hist becomes cursors.
+void BuildBucketPermutation(Span<const uint32_t> keys, uint32_t hist[], uint32_t key_space, Span<uint32_t> perm,
                             uint32_t out_offsets[NUM_SHADING_BUCKETS + 1], uint32_t pad_to = 1,
                             uint32_t sentinel_lane = 0);
 // mat_indices: resolved material key per ray of the range, aligned with the gathered rays/hits
-// (the range is a contiguous slice of the gathered arrays, so range position == index); only read
-// when bucket >= 0
+// (the range is a contiguous slice of the gathered arrays, so range position == index)
 void ShadePrimary(const pass_settings_t &ps, Span<const hit_data_t> inters, Span<const ray_data_t> rays, int bucket,
                   Span<const uint32_t> mat_indices, Span<const float> mix_weights, const uint32_t rand_seq[],
                   uint32_t rand_seed, int iteration, eSpatialCacheMode cache_mode, const scene_data_t &sc,

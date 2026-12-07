@@ -277,15 +277,13 @@ template <int S> int GatherRays(Span<const ray_data_t<S>> rays, const uint32_t p
 // The hit twin of GatherRays: same lane-granular fetch order, so rays and hits stay paired by slot
 template <int S>
 int GatherHits(Span<const hit_data_t<S>> inters, const uint32_t perm[], Span<hit_data_t<S>> out_inters);
-// Per-lane bucket keys from static scene data only; mask-off lanes get
-// BUCKET_NONE and are left out of the counts. out_counts must be pre-zeroed. NOT the REF key yet:
-// the SIMD key stays static (Mix roots keep the Mix bucket), the textures/rand/mws params
-// keep the shared BuildBuckets plumbing compiling.
+// Per-lane bucket keys, chain-aware like Ref::get_hit_bucket (a Mix root resolves to its leaf);
+// non-material buckets key 0, mask-off lanes key BUCKET_NONE. hist[bucket * key_space + key] is pre-zeroed.
 template <int S>
 void ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray_data_t<S>> rays, eSpatialCacheMode cache_mode,
                        const scene_data_t &sc, const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                        uint32_t rand_seed, int iteration, uint32_t out_keys[], float out_mix_weights[],
-                       uint32_t out_counts[NUM_SHADING_BUCKETS]);
+                       uint32_t out_hist[], uint32_t key_space);
 // Sorting rays: produces the index map scan_values[dest] = source ray index, rays are never reordered in place
 template <int S>
 int SortRays_CPU(Span<const ray_data_t<S>> rays, const float root_min[3], const float cell_size[3],
@@ -763,9 +761,9 @@ class SIMDPolicyBase {
                                                eSpatialCacheMode cache_mode, const scene_data_t &sc,
                                                const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                                                const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
-                                               float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+                                               float out_mix_weights[], uint32_t out_hist[], const uint32_t key_space) {
         NS::ComputeHitBuckets<RPSize>(inters, rays, cache_mode, sc, textures, rand_seq, rand_seed, iteration, out_keys,
-                                      out_mix_weights, out_counts);
+                                      out_mix_weights, out_hist, key_space);
     }
 
     static force_inline int SortRays_CPU(Span<const RayDataType> rays, const float root_min[3],
@@ -4439,7 +4437,7 @@ void Ray::NS::ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray
                                 eSpatialCacheMode cache_mode, const scene_data_t &sc,
                                 const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                                 const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
-                                float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+                                float out_mix_weights[], uint32_t out_hist[], const uint32_t key_space) {
     // the Update pass runs no deferred-sky range, so its misses must key as the inline env path
     const ivec<S> defer_gate = cache_mode != eSpatialCacheMode::Update ? ivec<S>{-1} : ivec<S>{0};
 
@@ -4490,6 +4488,8 @@ void Ray::NS::ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray
             }
         }
 
+        // area-light lanes key 0: the body reads its light record from the hit, and the light index
+        // space (one tri-light per emissive triangle) is far too large to be a grid row
         for (int lane = 0; lane < S; ++lane) {
             // mask-off lanes must not key as sky: they are dropped, not shaded
             if (!ray.mask[lane]) {
@@ -4498,10 +4498,11 @@ void Ray::NS::ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray
             }
             const int b = bucket[lane];
             assert(b >= 0 && b < NUM_SHADING_BUCKETS);
-            out_keys[i * S + lane] =
-                (uint32_t(b) << BUCKET_KEY_SHIFT) | (uint32_t(mat_index[lane]) & MATERIAL_INDEX_BITS);
+            const uint32_t key = uint32_t(mat_index[lane]) & MATERIAL_INDEX_BITS;
+            assert(key < key_space);
+            out_keys[i * S + lane] = (uint32_t(b) << BUCKET_KEY_SHIFT) | key;
             out_mix_weights[i * S + lane] = mix_weight[lane];
-            out_counts[b]++;
+            out_hist[b * key_space + key]++;
         }
     }
 }
@@ -8999,13 +9000,13 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 
     // an active lane is a real geometry hit, so a reached body has a non-empty material table
     // (pad lanes key mat 0, valid whenever any active lane exists)
-    assert(sc.materials.data() != nullptr);
+    assert(sc.materials != nullptr);
 
     // the key pass resolved front/back, the void case and the Mix chain, so no tri_materials walk here
-    const ivec<S> mat_index = ivec<S>(reinterpret_cast<const int *>(mat_indices));
 #ifndef NDEBUG
     // a key/shade disagreement silently shades another material, so re-derive the static index and compare;
     // Mix-rooted lanes carry the chain-resolved index, so only their resolved type is checked
+    const ivec<S> mat_index = ivec<S>(reinterpret_cast<const int *>(mat_indices));
     ivec<S> key_mi = gather(reinterpret_cast<const int *>(sc.tri_materials), tri_index);
     where(~is_active_lane, key_mi) = 0;
     where(~is_backfacing, key_mi) = key_mi & MATERIAL_INDEX_BITS;
@@ -9019,6 +9020,10 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
         gather(reinterpret_cast<const int *>(&sc.materials[0].type), mat_index * (sizeof(material_t) / sizeof(int))) &
         0xff;
     assert(((mat_type != Bucket) & is_active_lane & ray.mask).all_zeros());
+    // the body reads ONE scalar key per packet, so every active lane must carry that same key
+    const long dbg_lanes = (is_active_lane & ray.mask).movemask();
+    assert(dbg_lanes != 0);
+    assert((and_not(mat_index == int(mat_indices[GetFirstBit(dbg_lanes)]), is_active_lane & ray.mask)).all_zeros());
 #endif
 
     const ivec<S> vtx_indices[3] = {gather(reinterpret_cast<const int *>(sc.vtx_indices + 0), tri_index * 3),
@@ -9103,7 +9108,10 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 
     //////////////////////////////////
 
-    static const int MatDWORDStride = sizeof(material_t) / sizeof(float);
+    // The (bucket, key) range is padded to a whole packet, so the packet's active lanes share one
+    // material index: the whole invocation runs on one scalar material (the GPU wave-uniform shape).
+    const long active_lanes = (is_active_lane & ray.mask).movemask();
+    const material_t *mat = &sc.materials[active_lanes != 0 ? int(mat_indices[GetFirstBit(active_lanes)]) : 0];
 
     const fvec<S> ext_ior = peek_ior_stack(ray.ior, is_backfacing);
 
@@ -9111,36 +9119,15 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
         get_scrambled_2d_rand(rand_dim + unsigned(RAND_DIM_BSDF_PICK), rand_hash, iteration - 1, rand_seq);
 
     { // apply normal map
-        const int *norm_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[NORMALS_TEXTURE]);
-        const ivec<S> normals_texture = gather(norm_textures, mat_index * MatDWORDStride);
-
-        const ivec<S> has_texture = (normals_texture != -1) & is_active_lane;
-        if (has_texture.not_all_zeros()) {
-            ivec<S> ray_queue[S];
-            ray_queue[0] = has_texture;
-
+        const uint32_t normals_texture = mat->textures[NORMALS_TEXTURE];
+        if (normals_texture != ~0u) {
             fvec<S> normals_tex[4] = {{0.0f}, {1.0f}, {0.0f}, {0.0f}};
             ivec<S> reconstruct_z = 0;
 
-            int index = 0, num = 1;
-            while (index != num) {
-                const long mask = ray_queue[index].movemask();
-                const uint32_t first_t = normals_texture[GetFirstBit(mask)];
-
-                const ivec<S> same_t = (normals_texture == first_t);
-                const ivec<S> diff_t = and_not(same_t, ray_queue[index]);
-
-                if (diff_t.not_all_zeros()) {
-                    ray_queue[index] &= same_t;
-                    ray_queue[num++] = diff_t;
-                }
-
-                SampleBilinear(textures, first_t, surf.uvs, ivec<S>{0}, tex_rand.data(), ray_queue[index], normals_tex);
-                if (first_t & TEX_RECONSTRUCT_Z_BIT) {
-                    reconstruct_z |= ray_queue[index];
-                }
-
-                ++index;
+            SampleBilinear(textures, normals_texture, surf.uvs, ivec<S>{0}, tex_rand.data(), is_active_lane,
+                           normals_tex);
+            if (normals_texture & TEX_RECONSTRUCT_Z_BIT) {
+                reconstruct_z = is_active_lane;
             }
 
             UNROLLED_FOR(i, 2, { normals_tex[i] = normals_tex[i] * 2.0f - 1.0f; })
@@ -9156,28 +9143,21 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
             })
             normalize(new_normal);
 
-            const int *normalmap_strengths = reinterpret_cast<const int *>(&sc.materials[0].normal_map_strength_unorm);
-            const ivec<S> normalmap_strength = gather(normalmap_strengths, mat_index * MatDWORDStride) & 0xffff;
-
-            const fvec<S> fstrength = conv_unorm_16(normalmap_strength);
+            const fvec<S> fstrength = conv_unorm_16(ivec<S>(mat->normal_map_strength_unorm));
             UNROLLED_FOR(i, 3, { new_normal[i] = surf.N[i] + (new_normal[i] - surf.N[i]) * fstrength; })
             normalize(new_normal);
 
             const fvec<S> nI[3] = {-I[0], -I[1], -I[2]};
             EnsureValidReflection(surf.plane_N, nI, new_normal);
 
-            UNROLLED_FOR(i, 3, { where(has_texture, surf.N[i]) = new_normal[i]; })
+            UNROLLED_FOR(i, 3, { where(is_active_lane, surf.N[i]) = new_normal[i]; })
         }
     }
 
 #if 0
 
 #else
-    fvec<S> tangent_rotation;
-    { // fetch anisotropic rotations
-        const float *tangent_rotations = &sc.materials[0].tangent_rotation;
-        tangent_rotation = gather(tangent_rotations, mat_index * MatDWORDStride);
-    }
+    const fvec<S> tangent_rotation = fvec<S>(mat->tangent_rotation);
 
     const ivec<S> has_rotation = simd_cast(tangent_rotation != 0.0f);
     if (has_rotation.not_all_zeros()) {
@@ -9240,9 +9220,11 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     if constexpr (Bucket == int(eShadingNode::Refractive)) {
         ray_n_oct = 0u;
     } else if constexpr (Bucket == int(eShadingNode::Principled)) {
-        const int *transmission_unorms = reinterpret_cast<const int *>(&sc.materials[0].transmission_unorm);
-        const ivec<S> refractive_mat = (gather(transmission_unorms, mat_index * MatDWORDStride) & 0xffff) != 0;
-        ray_n_oct = encode_n_oct<S>(surf.N) & uvec<S>(~refractive_mat);
+        if (mat->transmission_unorm != 0) {
+            ray_n_oct = 0u;
+        } else {
+            ray_n_oct = encode_n_oct<S>(surf.N);
+        }
     } else {
         ray_n_oct = encode_n_oct<S>(surf.N);
     }
@@ -9265,46 +9247,23 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 
     fvec<S> base_color[3];
     { // Fetch material base color
-        const float *base_colors = &sc.materials[0].base_color[0];
-        UNROLLED_FOR(i, 3, { base_color[i] = gather(base_colors + i, mat_index * MatDWORDStride); })
+        UNROLLED_FOR(i, 3, { base_color[i] = fvec<S>(mat->base_color[i]); })
 
-        const int *base_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[BASE_TEXTURE]);
-        const ivec<S> base_texture = gather(base_textures, mat_index * MatDWORDStride);
+        const uint32_t base_texture = mat->textures[BASE_TEXTURE];
+        if (base_texture != ~0u) {
+            const fvec<S> base_lod = get_texture_lod(textures, base_texture, lambda, is_active_lane);
 
-        const ivec<S> has_texture = (base_texture != -1) & is_active_lane;
-        if (has_texture.not_all_zeros()) {
-            ivec<S> ray_queue[S];
-            ray_queue[0] = has_texture;
-
-            int index = 0, num = 1;
-            while (index != num) {
-                const long mask = ray_queue[index].movemask();
-                const uint32_t first_t = base_texture[GetFirstBit(mask)];
-
-                const ivec<S> same_t = (base_texture == first_t);
-                const ivec<S> diff_t = and_not(same_t, ray_queue[index]);
-
-                if (diff_t.not_all_zeros()) {
-                    ray_queue[index] &= same_t;
-                    ray_queue[num++] = diff_t;
-                }
-
-                const fvec<S> base_lod = get_texture_lod(textures, first_t, lambda, ray_queue[index]);
-
-                fvec<S> tex_color[4] = {};
-                SampleBilinear(textures, first_t, surf.uvs, ivec<S>(base_lod), tex_rand.data(), ray_queue[index],
-                               tex_color);
-                if (first_t & TEX_YCOCG_BIT) {
-                    YCoCg_to_RGB(tex_color, tex_color);
-                }
-                if (first_t & TEX_SRGB_BIT) {
-                    srgb_to_linear(tex_color, tex_color);
-                }
-
-                UNROLLED_FOR(i, 3, { where(ray_queue[index], base_color[i]) *= tex_color[i]; })
-
-                ++index;
+            fvec<S> tex_color[4] = {};
+            SampleBilinear(textures, base_texture, surf.uvs, ivec<S>(base_lod), tex_rand.data(), is_active_lane,
+                           tex_color);
+            if (base_texture & TEX_YCOCG_BIT) {
+                YCoCg_to_RGB(tex_color, tex_color);
             }
+            if (base_texture & TEX_SRGB_BIT) {
+                srgb_to_linear(tex_color, tex_color);
+            }
+
+            UNROLLED_FOR(i, 3, { where(is_active_lane, base_color[i]) *= tex_color[i]; })
         }
     }
 
@@ -9315,42 +9274,19 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
 
     fvec<S> roughness;
     { // fetch material roughness
-        const int *roughnesses = reinterpret_cast<const int *>(&sc.materials[0].roughness_unorm);
-        roughness = conv_unorm_16(gather(roughnesses, mat_index * MatDWORDStride) & 0xffff);
+        roughness = conv_unorm_16(ivec<S>(mat->roughness_unorm));
 
-        const int *roughness_textures = reinterpret_cast<const int *>(&sc.materials[0].textures[ROUGH_TEXTURE]);
-        const ivec<S> roughness_texture = gather(roughness_textures, mat_index * MatDWORDStride);
+        const uint32_t roughness_texture = mat->textures[ROUGH_TEXTURE];
+        if (roughness_texture != ~0u) {
+            const fvec<S> roughness_lod = get_texture_lod(textures, roughness_texture, lambda, is_active_lane);
 
-        const ivec<S> has_texture = (roughness_texture != -1) & is_active_lane;
-        if (has_texture.not_all_zeros()) {
-            ivec<S> ray_queue[S];
-            ray_queue[0] = has_texture;
-
-            int index = 0, num = 1;
-            while (index != num) {
-                const long mask = ray_queue[index].movemask();
-                const uint32_t first_t = roughness_texture[GetFirstBit(mask)];
-
-                const ivec<S> same_t = (roughness_texture == first_t);
-                const ivec<S> diff_t = and_not(same_t, ray_queue[index]);
-
-                if (diff_t.not_all_zeros()) {
-                    ray_queue[index] &= same_t;
-                    ray_queue[num++] = diff_t;
-                }
-
-                const fvec<S> roughness_lod = get_texture_lod(textures, first_t, lambda, ray_queue[index]);
-
-                fvec<S> roughness_color[4] = {};
-                SampleBilinear(textures, first_t, surf.uvs, ivec<S>(roughness_lod), tex_rand.data(), ray_queue[index],
-                               roughness_color);
-                if (first_t & TEX_SRGB_BIT) {
-                    srgb_to_linear(roughness_color, roughness_color);
-                }
-                where(ray_queue[index], roughness) *= roughness_color[0];
-
-                ++index;
+            fvec<S> roughness_color[4] = {};
+            SampleBilinear(textures, roughness_texture, surf.uvs, ivec<S>(roughness_lod), tex_rand.data(),
+                           is_active_lane, roughness_color);
+            if (roughness_texture & TEX_SRGB_BIT) {
+                srgb_to_linear(roughness_color, roughness_color);
             }
+            where(is_active_lane, roughness) *= roughness_color[0];
         }
     }
     if (cache_mode == eSpatialCacheMode::Update && Bucket != int(eShadingNode::Diffuse)) {
@@ -9390,249 +9326,217 @@ void Ray::NS::ShadeSurface(const pass_settings_t &ps, const float limits[2], con
     fvec<S> feat_defer_col[3];
     UNROLLED_FOR(i, 3, { feat_defer_col[i] = base_color[i]; })
 
-    { // Sample materials
-        ivec<S> ray_queue[S];
-        ray_queue[0] = is_active_lane;
-
-        ivec<S> lanes_processed = 0;
-
-        int index = 0, num = 1;
-        while (index != num) {
-            const long mask = ray_queue[index].movemask();
-            const uint32_t first_mi = mat_index[GetFirstBit(mask)];
-
-            const ivec<S> same_mi = (mat_index == first_mi);
-            const ivec<S> diff_mi = and_not(same_mi, ray_queue[index]);
-
-            if (diff_mi.not_all_zeros()) {
-                ray_queue[index] &= same_mi;
-                ray_queue[num++] = diff_mi;
+    { // Sample materials: one (bucket, key) cell spans the packet, so no per-material split
+        assert(int(mat->type) == Bucket);
+        // arms selected by the compile-time bucket: the shape a -DBUCKET= permutation compiles to
+        if constexpr (Bucket == int(eShadingNode::Diffuse)) {
+#if USE_NEE
+            const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_DIFFUSE_BIT) != 0) &
+                                       simd_cast(N_dot_L > 0.0f) & is_active_lane;
+            if (eval_light.not_all_zeros()) {
+                assert((shadow_mask & eval_light).all_zeros());
+                shadow_mask |= Evaluate_DiffuseNode(ls, ray, eval_light, surf, base_color, roughness,
+                                                    (total_depth < ps.max_total_depth), col, sh_r);
             }
-
-            assert((lanes_processed & ray_queue[index]).all_zeros());
-            lanes_processed |= ray_queue[index];
-
-            const material_t *mat = &sc.materials[first_mi];
-
-            assert(int(mat->type) == Bucket);
-            // arms selected by the compile-time bucket: the shape a -DBUCKET= permutation compiles to
-            if constexpr (Bucket == int(eShadingNode::Diffuse)) {
-#if USE_NEE
-                const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_DIFFUSE_BIT) != 0) &
-                                           simd_cast(N_dot_L > 0.0f) & ray_queue[index];
-                if (eval_light.not_all_zeros()) {
-                    assert((shadow_mask & eval_light).all_zeros());
-                    shadow_mask |= Evaluate_DiffuseNode(ls, ray, eval_light, surf, base_color, roughness,
-                                                        (total_depth < ps.max_total_depth), col, sh_r);
-                }
 #endif
-                const ivec<S> gen_ray =
-                    (diff_depth < ps.max_diff_depth) & (total_depth < ps.max_total_depth) & ray_queue[index];
-                if (gen_ray.not_all_zeros()) {
-                    Sample_DiffuseNode(ray, gen_ray, surf, base_color, roughness, rand_uv[0], rand_uv[1], new_ray);
-                    assert((secondary_mask & gen_ray).all_zeros());
-                    secondary_mask |= gen_ray;
-                }
-            } else if constexpr (Bucket == int(eShadingNode::Glossy)) {
-                // single specular closure: write-vs-defer blend from its diffuse share alone
-                where(ray_queue[index], feature_w) =
-                    smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
+            const ivec<S> gen_ray =
+                (diff_depth < ps.max_diff_depth) & (total_depth < ps.max_total_depth) & is_active_lane;
+            if (gen_ray.not_all_zeros()) {
+                Sample_DiffuseNode(ray, gen_ray, surf, base_color, roughness, rand_uv[0], rand_uv[1], new_ray);
+                assert((secondary_mask & gen_ray).all_zeros());
+                secondary_mask |= gen_ray;
+            }
+        } else if constexpr (Bucket == int(eShadingNode::Glossy)) {
+            // single specular closure: write-vs-defer blend from its diffuse share alone
+            where(is_active_lane, feature_w) = smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
 #if USE_NEE
-                const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_SPECULAR_BIT) != 0) &
-                                           simd_cast(N_dot_L > 0.0f) & ray_queue[index];
-                if (eval_light.not_all_zeros()) {
-                    assert((shadow_mask & eval_light).all_zeros());
-                    shadow_mask |= Evaluate_GlossyNode(ls, ray, eval_light, surf, base_color, roughness,
-                                                       regularize_alpha, (total_depth < ps.max_total_depth), col, sh_r);
-                };
+            const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_SPECULAR_BIT) != 0) &
+                                       simd_cast(N_dot_L > 0.0f) & is_active_lane;
+            if (eval_light.not_all_zeros()) {
+                assert((shadow_mask & eval_light).all_zeros());
+                shadow_mask |= Evaluate_GlossyNode(ls, ray, eval_light, surf, base_color, roughness, regularize_alpha,
+                                                   (total_depth < ps.max_total_depth), col, sh_r);
+            };
 #endif
 
-                const ivec<S> gen_ray =
-                    (spec_depth < ps.max_spec_depth) & (total_depth < ps.max_total_depth) & ray_queue[index];
-                if (gen_ray.not_all_zeros()) {
-                    Sample_GlossyNode(ray, gen_ray, surf, base_color, roughness, regularize_alpha, rand_uv.data(),
-                                      new_ray);
-                    assert((secondary_mask & gen_ray).all_zeros());
-                    secondary_mask |= gen_ray;
-                }
-            } else if constexpr (Bucket == int(eShadingNode::Refractive)) {
-                where(ray_queue[index], feature_w) =
-                    smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
+            const ivec<S> gen_ray =
+                (spec_depth < ps.max_spec_depth) & (total_depth < ps.max_total_depth) & is_active_lane;
+            if (gen_ray.not_all_zeros()) {
+                Sample_GlossyNode(ray, gen_ray, surf, base_color, roughness, regularize_alpha, rand_uv.data(), new_ray);
+                assert((secondary_mask & gen_ray).all_zeros());
+                secondary_mask |= gen_ray;
+            }
+        } else if constexpr (Bucket == int(eShadingNode::Refractive)) {
+            where(is_active_lane, feature_w) = smoothstep_from0(smoothstep_from0(roughness * roughness, 0.15f), 0.5f);
 #if USE_NEE
-                const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_REFR_BIT) != 0) &
-                                           simd_cast(N_dot_L < 0.0f) & ray_queue[index];
-                if (eval_light.not_all_zeros()) {
-                    assert((shadow_mask & eval_light).all_zeros());
-                    const fvec<S> eta = select(is_backfacing, mat->ior / ext_ior, ext_ior / mat->ior);
-                    shadow_mask |=
-                        Evaluate_RefractiveNode(ls, ray, eval_light, surf, base_color, roughness, regularize_alpha, eta,
-                                                (total_depth < ps.max_total_depth), col, sh_r);
-                }
+            const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ((ls.ray_flags & RAY_TYPE_REFR_BIT) != 0) &
+                                       simd_cast(N_dot_L < 0.0f) & is_active_lane;
+            if (eval_light.not_all_zeros()) {
+                assert((shadow_mask & eval_light).all_zeros());
+                const fvec<S> eta = select(is_backfacing, mat->ior / ext_ior, ext_ior / mat->ior);
+                shadow_mask |=
+                    Evaluate_RefractiveNode(ls, ray, eval_light, surf, base_color, roughness, regularize_alpha, eta,
+                                            (total_depth < ps.max_total_depth), col, sh_r);
+            }
 #endif
-                const ivec<S> gen_ray =
-                    (refr_depth < ps.max_refr_depth) & (total_depth < ps.max_total_depth) & ray_queue[index];
-                if (gen_ray.not_all_zeros()) {
-                    Sample_RefractiveNode(ray, gen_ray, surf, base_color, roughness, regularize_alpha, is_backfacing,
-                                          fvec<S>{mat->ior}, ext_ior, rand_uv.data(), new_ray);
-                    assert((secondary_mask & gen_ray).all_zeros());
-                    secondary_mask |= gen_ray;
-                }
-            } else if constexpr (Bucket == int(eShadingNode::Emissive)) {
-                fvec<S> mis_weight = 1.0f;
+            const ivec<S> gen_ray =
+                (refr_depth < ps.max_refr_depth) & (total_depth < ps.max_total_depth) & is_active_lane;
+            if (gen_ray.not_all_zeros()) {
+                Sample_RefractiveNode(ray, gen_ray, surf, base_color, roughness, regularize_alpha, is_backfacing,
+                                      fvec<S>{mat->ior}, ext_ior, rand_uv.data(), new_ray);
+                assert((secondary_mask & gen_ray).all_zeros());
+                secondary_mask |= gen_ray;
+            }
+        } else if constexpr (Bucket == int(eShadingNode::Emissive)) {
+            fvec<S> mis_weight = 1.0f;
 #if USE_NEE
-                if ((ray.depth & 0x00ffffff).not_all_zeros() && (mat->flags & MAT_FLAG_IMP_SAMPLE)) {
+            if ((ray.depth & 0x00ffffff).not_all_zeros() && (mat->flags & MAT_FLAG_IMP_SAMPLE)) {
 #if USE_HIERARCHICAL_NEE
-                    const fvec<S> pdf_factor = EvalTriLightFactor(surf.P, ray_queue[index], tri_index, sc.lights,
-                                                                  sc.light_cwnodes, sc.light_leaf_prims);
+                const fvec<S> pdf_factor = EvalTriLightFactor(surf.P, is_active_lane, tri_index, sc.lights,
+                                                              sc.light_cwnodes, sc.light_leaf_prims);
 #else  // USE_HIERARCHICAL_NEE
-                    const float pdf_factor = float(sc.li_indices.size());
+                const float pdf_factor = float(sc.li_indices.size());
 #endif // USE_HIERARCHICAL_NEE
 
-                    const fvec<S> v1[3] = {p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]},
-                                  v2[3] = {p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]};
+                const fvec<S> v1[3] = {p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]},
+                              v2[3] = {p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]};
 
-                    fvec<S> light_forward[3];
-                    cross(v1, v2, light_forward);
-                    TransformDirection(transform, light_forward);
-                    const fvec<S> tri_area = 0.5f * normalize(light_forward);
+                fvec<S> light_forward[3];
+                cross(v1, v2, light_forward);
+                TransformDirection(transform, light_forward);
+                const fvec<S> tri_area = 0.5f * normalize(light_forward);
 
-                    const fvec<S> cos_theta = abs(dot3(I, light_forward));
-                    const ivec<S> emissive_mask =
-                        ray_queue[index] & simd_cast(cos_theta > 0.0f) & (ivec<S>(ray.depth & 0x00ffffff) != 0);
-                    if (emissive_mask.not_all_zeros()) {
+                const fvec<S> cos_theta = abs(dot3(I, light_forward));
+                const ivec<S> emissive_mask =
+                    is_active_lane & simd_cast(cos_theta > 0.0f) & (ivec<S>(ray.depth & 0x00ffffff) != 0);
+                if (emissive_mask.not_all_zeros()) {
 #if USE_SPHERICAL_AREA_LIGHT_SAMPLING
-                        fvec<S> light_pdf =
-                            SampleSphericalTriangle<S>(ro_ls, p1, p2, p3, nullptr, nullptr) / pdf_factor;
-                        where(light_pdf == 0.0f, light_pdf) =
-                            (inter.t * inter.t) / max(tri_area * cos_theta * pdf_factor, FLT_EPS);
+                    fvec<S> light_pdf = SampleSphericalTriangle<S>(ro_ls, p1, p2, p3, nullptr, nullptr) / pdf_factor;
+                    where(light_pdf == 0.0f, light_pdf) =
+                        (inter.t * inter.t) / max(tri_area * cos_theta * pdf_factor, FLT_EPS);
 #else  // USE_SPHERICAL_AREA_LIGHT_SAMPLING
-                        const fvec<S> light_pdf = (inter.t * inter.t) / max(tri_area * cos_theta * pdf_factor, FLT_EPS);
+                    const fvec<S> light_pdf = (inter.t * inter.t) / max(tri_area * cos_theta * pdf_factor, FLT_EPS);
 #endif // USE_SPHERICAL_AREA_LIGHT_SAMPLING
-                        const fvec<S> &bsdf_pdf = ray.pdf;
+                    const fvec<S> &bsdf_pdf = ray.pdf;
 
-                        where(emissive_mask, mis_weight) = power_heuristic(bsdf_pdf, light_pdf);
-                    }
+                    where(emissive_mask, mis_weight) = power_heuristic(bsdf_pdf, light_pdf);
                 }
+            }
 #endif // USE_NEE
-                UNROLLED_FOR(i, 3, { where(ray_queue[index], col[i]) += mis_weight * mat->strength * base_color[i]; })
-            } else if constexpr (Bucket == int(eShadingNode::Principled)) {
-                fvec<S> metallic = unpack_unorm_16(mat->metallic_unorm);
-                if (mat->textures[METALLIC_TEXTURE] != 0xffffffff) {
-                    const uint32_t metallic_tex = mat->textures[METALLIC_TEXTURE];
-                    const fvec<S> metallic_lod = get_texture_lod(textures, metallic_tex, lambda, ray_queue[index]);
-                    fvec<S> metallic_color[4] = {};
-                    SampleBilinear(textures, metallic_tex, surf.uvs, ivec<S>(metallic_lod), tex_rand.data(),
-                                   ray_queue[index], metallic_color);
+            UNROLLED_FOR(i, 3, { where(is_active_lane, col[i]) += mis_weight * mat->strength * base_color[i]; })
+        } else if constexpr (Bucket == int(eShadingNode::Principled)) {
+            fvec<S> metallic = unpack_unorm_16(mat->metallic_unorm);
+            if (mat->textures[METALLIC_TEXTURE] != 0xffffffff) {
+                const uint32_t metallic_tex = mat->textures[METALLIC_TEXTURE];
+                const fvec<S> metallic_lod = get_texture_lod(textures, metallic_tex, lambda, is_active_lane);
+                fvec<S> metallic_color[4] = {};
+                SampleBilinear(textures, metallic_tex, surf.uvs, ivec<S>(metallic_lod), tex_rand.data(), is_active_lane,
+                               metallic_color);
 
-                    metallic *= metallic_color[0];
+                metallic *= metallic_color[0];
+            }
+
+            fvec<S> ior_level = unpack_unorm_16(mat->ior_level_unorm);
+            if (mat->textures[IOR_LEVEL_TEXTURE] != 0xffffffff) {
+                const uint32_t ior_level_tex = mat->textures[IOR_LEVEL_TEXTURE];
+                const fvec<S> ior_level_lod = get_texture_lod(textures, ior_level_tex, lambda, is_active_lane);
+                fvec<S> ior_level_color[4] = {};
+                SampleBilinear(textures, ior_level_tex, surf.uvs, ivec<S>(ior_level_lod), tex_rand.data(),
+                               is_active_lane, ior_level_color);
+                if (ior_level_tex & TEX_SRGB_BIT) {
+                    srgb_to_linear(ior_level_color, ior_level_color);
                 }
+                ior_level *= ior_level_color[0];
+            }
 
-                fvec<S> ior_level = unpack_unorm_16(mat->ior_level_unorm);
-                if (mat->textures[IOR_LEVEL_TEXTURE] != 0xffffffff) {
-                    const uint32_t ior_level_tex = mat->textures[IOR_LEVEL_TEXTURE];
-                    const fvec<S> ior_level_lod = get_texture_lod(textures, ior_level_tex, lambda, ray_queue[index]);
-                    fvec<S> ior_level_color[4] = {};
-                    SampleBilinear(textures, ior_level_tex, surf.uvs, ivec<S>(ior_level_lod), tex_rand.data(),
-                                   ray_queue[index], ior_level_color);
-                    if (ior_level_tex & TEX_SRGB_BIT) {
-                        srgb_to_linear(ior_level_color, ior_level_color);
-                    }
-                    ior_level *= ior_level_color[0];
-                }
+            const float diffuse_roughness = unpack_unorm_16(mat->diffuse_roughness_unorm);
+            const float sheen_roughness = unpack_unorm_16(mat->sheen_roughness_unorm);
+            const fvec<S> specular_tint[3] = {unpack_unorm_16(mat->specular_tint_unorm[0]),
+                                              unpack_unorm_16(mat->specular_tint_unorm[1]),
+                                              unpack_unorm_16(mat->specular_tint_unorm[2])};
+            const float transmission = unpack_unorm_16(mat->transmission_unorm);
+            const float coat_weight = unpack_unorm_16(mat->coat_weight_unorm);
+            const float coat_roughness = unpack_unorm_16(mat->coat_roughness_unorm);
+            const float sheen = unpack_unorm_16(mat->sheen_unorm);
+            const fvec<S> sheen_tint[3] = {unpack_unorm_16(mat->sheen_tint_unorm[0]),
+                                           unpack_unorm_16(mat->sheen_tint_unorm[1]),
+                                           unpack_unorm_16(mat->sheen_tint_unorm[2])};
 
-                const float diffuse_roughness = unpack_unorm_16(mat->diffuse_roughness_unorm);
-                const float sheen_roughness = unpack_unorm_16(mat->sheen_roughness_unorm);
-                const fvec<S> specular_tint[3] = {unpack_unorm_16(mat->specular_tint_unorm[0]),
-                                                  unpack_unorm_16(mat->specular_tint_unorm[1]),
-                                                  unpack_unorm_16(mat->specular_tint_unorm[2])};
-                const float transmission = unpack_unorm_16(mat->transmission_unorm);
-                const float coat_weight = unpack_unorm_16(mat->coat_weight_unorm);
-                const float coat_roughness = unpack_unorm_16(mat->coat_roughness_unorm);
-                const float sheen = unpack_unorm_16(mat->sheen_unorm);
-                const fvec<S> sheen_tint[3] = {unpack_unorm_16(mat->sheen_tint_unorm[0]),
-                                               unpack_unorm_16(mat->sheen_tint_unorm[1]),
-                                               unpack_unorm_16(mat->sheen_tint_unorm[2])};
+            diff_params_t<S> diff;
+            UNROLLED_FOR(i, 3, { diff.base_color[i] = base_color[i]; })
+            UNROLLED_FOR(i, 3, { diff.sheen_color[i] = sheen * sheen_tint[i]; })
+            diff.roughness = diffuse_roughness;
+            diff.sheen_roughness = sheen_roughness;
 
-                diff_params_t<S> diff;
-                UNROLLED_FOR(i, 3, { diff.base_color[i] = base_color[i]; })
-                UNROLLED_FOR(i, 3, { diff.sheen_color[i] = sheen * sheen_tint[i]; })
-                diff.roughness = diffuse_roughness;
-                diff.sheen_roughness = sheen_roughness;
+            spec_params_t<S> spec;
+            const fvec<S> base_F0 = fresnel_dielectric_cos(fvec<S>{1.0f}, fvec<S>{mat->ior});
+            spec.F0 = clamp(2.0f * ior_level * base_F0, fvec<S>{0.0f}, fvec<S>{0.9999f});
+            const fvec<S> sqrt_F0 = sqrt(spec.F0);
+            spec.fresnel_ior = (1.0f + sqrt_F0) / (1.0f - sqrt_F0); // F0 <= 0.9999 => denom >= 1e-4
+            UNROLLED_FOR(i, 3, { spec.tmp_col[i] = mix(spec.F0 * specular_tint[i], base_color[i], metallic); })
+            spec.roughness = roughness;
+            spec.ior = mat->ior;
+            spec.anisotropy = unpack_unorm_16(mat->anisotropic_unorm);
+            spec.metallic = metallic;
+            UNROLLED_FOR(i, 3, { spec.metal_f0[i] = base_color[i]; })
+            fresnel_f82tint_B(spec.metal_f0, specular_tint, spec.metal_f82_b);
 
-                spec_params_t<S> spec;
-                const fvec<S> base_F0 = fresnel_dielectric_cos(fvec<S>{1.0f}, fvec<S>{mat->ior});
-                spec.F0 = clamp(2.0f * ior_level * base_F0, fvec<S>{0.0f}, fvec<S>{0.9999f});
-                const fvec<S> sqrt_F0 = sqrt(spec.F0);
-                spec.fresnel_ior = (1.0f + sqrt_F0) / (1.0f - sqrt_F0); // F0 <= 0.9999 => denom >= 1e-4
-                UNROLLED_FOR(i, 3, { spec.tmp_col[i] = mix(spec.F0 * specular_tint[i], base_color[i], metallic); })
-                spec.roughness = roughness;
-                spec.ior = mat->ior;
-                spec.anisotropy = unpack_unorm_16(mat->anisotropic_unorm);
-                spec.metallic = metallic;
-                UNROLLED_FOR(i, 3, { spec.metal_f0[i] = base_color[i]; })
-                fresnel_f82tint_B(spec.metal_f0, specular_tint, spec.metal_f82_b);
+            coat_params_t<S> coat;
+            coat.weight = coat_weight;
+            coat.roughness = coat_roughness;
+            coat.ior = mat->coat_ior;
+            coat.F0 = fresnel_dielectric_cos(fvec<S>{1.0f}, coat.ior);
 
-                coat_params_t<S> coat;
-                coat.weight = coat_weight;
-                coat.roughness = coat_roughness;
-                coat.ior = mat->coat_ior;
-                coat.F0 = fresnel_dielectric_cos(fvec<S>{1.0f}, coat.ior);
+            transmission_params_t<S> trans;
+            trans.eta = select(is_backfacing, (mat->ior / ext_ior), (ext_ior / mat->ior));
+            trans.backfacing = is_backfacing;
 
-                transmission_params_t<S> trans;
-                trans.eta = select(is_backfacing, (mat->ior / ext_ior), (ext_ior / mat->ior));
-                trans.backfacing = is_backfacing;
+            // Approximation of FH (using shading normal)
+            const fvec<S> FN = (fresnel_dielectric_cos(dot3(I, surf.N), spec.fresnel_ior) - spec.F0) / (1.0f - spec.F0);
 
-                // Approximation of FH (using shading normal)
-                const fvec<S> FN =
-                    (fresnel_dielectric_cos(dot3(I, surf.N), spec.fresnel_ior) - spec.F0) / (1.0f - spec.F0);
+            fvec<S> approx_spec_col[3];
+            UNROLLED_FOR(i, 3, { approx_spec_col[i] = mix(spec.tmp_col[i], fvec<S>{1.0f}, FN); })
 
-                fvec<S> approx_spec_col[3];
-                UNROLLED_FOR(i, 3, { approx_spec_col[i] = mix(spec.tmp_col[i], fvec<S>{1.0f}, FN); })
+            const fvec<S> spec_color_lum = lum(approx_spec_col);
+            // matches Cycles' sheen closure sample_weight = average(sheen_weight * sheen_tint)
+            const fvec<S> sheen_lum = lum(diff.sheen_color);
 
-                const fvec<S> spec_color_lum = lum(approx_spec_col);
-                // matches Cycles' sheen closure sample_weight = average(sheen_weight * sheen_tint)
-                const fvec<S> sheen_lum = lum(diff.sheen_color);
+            lobe_weights_t<S> lobe_weights;
+            get_lobe_weights(base_color_lum, sheen_lum, spec_color_lum, ior_level, metallic, transmission, coat_weight,
+                             lobe_weights);
 
-                lobe_weights_t<S> lobe_weights;
-                get_lobe_weights(base_color_lum, sheen_lum, spec_color_lum, ior_level, metallic, transmission,
-                                 coat_weight, lobe_weights);
-
-                // guide-feature blend: closure diffuse shares via smooth GGX alpha (calc_alpha gives
-                // alpha_x*alpha_y = roughness^4, so geometric mean alpha = roughness^2, anisotropy-free)
-                {
-                    const fvec<S> spec_ss = smoothstep_from0(roughness * roughness, 0.15f);
-                    const fvec<S> coat_ss = smoothstep_from0(fvec<S>{coat_roughness * coat_roughness}, 0.15f);
-                    const fvec<S> share = lobe_weights.diffuse + lobe_weights.sheen + lobe_weights.clearcoat * coat_ss +
-                                          (lobe_weights.specular + lobe_weights.refraction) * spec_ss;
-                    where(ray_queue[index], feature_w) = smoothstep_from0(share, 0.5f);
-                    // Deferral albedo = estimated closure albedo: hemispherical Fresnel for
-                    // dielectrics, full tint once transmission closes the energy loop (F+T=1)
-                    UNROLLED_FOR(i, 3, {
-                        where(ray_queue[index], feat_defer_col[i]) =
-                            mix(mix(spec.F0, fvec<S>{1.0f}, FN) * specular_tint[i], base_color[i], metallic);
-                    })
-                    UNROLLED_FOR(i, 3, {
-                        where(ray_queue[index], feat_defer_col[i]) =
-                            mix(feat_defer_col[i], base_color[i], transmission);
-                    })
-                }
+            // guide-feature blend: closure diffuse shares via smooth GGX alpha (calc_alpha gives
+            // alpha_x*alpha_y = roughness^4, so geometric mean alpha = roughness^2, anisotropy-free)
+            {
+                const fvec<S> spec_ss = smoothstep_from0(roughness * roughness, 0.15f);
+                const fvec<S> coat_ss = smoothstep_from0(fvec<S>{coat_roughness * coat_roughness}, 0.15f);
+                const fvec<S> share = lobe_weights.diffuse + lobe_weights.sheen + lobe_weights.clearcoat * coat_ss +
+                                      (lobe_weights.specular + lobe_weights.refraction) * spec_ss;
+                where(is_active_lane, feature_w) = smoothstep_from0(share, 0.5f);
+                // Deferral albedo = estimated closure albedo: hemispherical Fresnel for
+                // dielectrics, full tint once transmission closes the energy loop (F+T=1)
+                UNROLLED_FOR(i, 3, {
+                    where(is_active_lane, feat_defer_col[i]) =
+                        mix(mix(spec.F0, fvec<S>{1.0f}, FN) * specular_tint[i], base_color[i], metallic);
+                })
+                UNROLLED_FOR(i, 3, {
+                    where(is_active_lane, feat_defer_col[i]) = mix(feat_defer_col[i], base_color[i], transmission);
+                })
+            }
 
 #if USE_NEE
-                const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & ray_queue[index];
-                if (eval_light.not_all_zeros()) {
-                    assert((shadow_mask & eval_light).all_zeros());
-                    shadow_mask |= Evaluate_PrincipledNode(
-                        ls, ray, eval_light, surf, lobe_weights, diff, spec, coat, trans, metallic, transmission,
-                        N_dot_L, (total_depth < ps.max_total_depth), regularize_alpha, col, sh_r);
-                }
+            const ivec<S> eval_light = simd_cast(ls.pdf > 0.0f) & is_active_lane;
+            if (eval_light.not_all_zeros()) {
+                assert((shadow_mask & eval_light).all_zeros());
+                shadow_mask |= Evaluate_PrincipledNode(ls, ray, eval_light, surf, lobe_weights, diff, spec, coat, trans,
+                                                       metallic, transmission, N_dot_L,
+                                                       (total_depth < ps.max_total_depth), regularize_alpha, col, sh_r);
+            }
 #endif
-                Sample_PrincipledNode(ps, ray, ray_queue[index], surf, lobe_weights, diff, spec, coat, trans, metallic,
-                                      transmission, rand_uv.data(), mix_term_rand[0], regularize_alpha, secondary_mask,
-                                      new_ray);
-            } // TransparentNode has no arm
-
-            ++index;
-        }
+            Sample_PrincipledNode(ps, ray, is_active_lane, surf, lobe_weights, diff, spec, coat, trans, metallic,
+                                  transmission, rand_uv.data(), mix_term_rand[0], regularize_alpha, secondary_mask,
+                                  new_ray);
+        } // TransparentNode has no arm
     }
 
     if (out_base_color) {

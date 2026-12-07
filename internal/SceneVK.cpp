@@ -281,17 +281,6 @@ void Ray::Vk::Scene::ClearBindlessTextureSlot_nolock(const uint32_t index) {
     ctx_->api().vkUpdateDescriptorSets(ctx_->device(), 1, &descr_write, 0, nullptr);
 }
 
-void Ray::Vk::Scene::FinalizeBindlessTextures_nolock(Buffer &tex_sizes_stage) {
-    CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
-    CopyBufferToBuffer(tex_sizes_stage, 0, bindless_tex_data_.tex_sizes, 0, bindless_tex_data_.tex_sizes.size(),
-                       cmd_buf);
-
-    TransitionInfo trans(&bindless_tex_data_.tex_sizes, eResState::ShaderResource);
-    TransitionResourceStates(cmd_buf, AllStages, AllStages, {&trans, 1});
-
-    EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
-}
-
 std::pair<uint32_t, uint32_t> Ray::Vk::Scene::Build_HWRT_BLAS_nolock(const uint32_t vert_index,
                                                                      const uint32_t vert_count,
                                                                      const eBVHBuildQuality quality) {

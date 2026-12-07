@@ -137,15 +137,6 @@ void Ray::Mtl::Scene::ClearBindlessTextureSlot_nolock(const uint32_t index) {
 
 void Ray::Mtl::Scene::TransitionBindlessTextures_nolock() {}
 
-void Ray::Mtl::Scene::FinalizeBindlessTextures_nolock(Buffer &tex_sizes_stage) {
-    CommandBuffer cmd_buf = ctx_->BeginSingleTimeCommands();
-    CopyBufferToBuffer(tex_sizes_stage, 0, bindless_tex_data_.tex_sizes, 0, bindless_tex_data_.tex_sizes.size(),
-                       cmd_buf);
-    ctx_->EndSingleTimeCommands(cmd_buf);
-
-    tex_sizes_stage.FreeImmediate();
-}
-
 std::pair<uint32_t, uint32_t> Ray::Mtl::Scene::Build_HWRT_BLAS_nolock(uint32_t vert_index, uint32_t vert_count,
                                                                       eBVHBuildQuality quality) {
     // Metal has no build-speed or compaction knobs (the driver picks the layout and the

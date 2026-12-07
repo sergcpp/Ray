@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_ballot : require
 
 #include "shade_interface.h"
 #include "bucket_common.h"
@@ -1726,7 +1727,7 @@ void SampleLightSource(vec3 P, vec3 T, vec3 B, vec3 N, vec3 N_pick, const float 
             ls.pdf = pdf;
             const uint tex_index = floatBitsToUint(l.TRI_TEX_INDEX);
             if (tex_index != 0xffffffff) {
-                ls.col *= SampleBilinear(tex_index, luvs, 0 /* lod */, rand_tex_uv, true /* YCoCg */, true /* SRGB */).xyz;
+                ls.col *= SampleBilinear_NonUniform(tex_index, luvs, 0 /* lod */, rand_tex_uv, true /* YCoCg */, true /* SRGB */).xyz;
             }
         }
     } else [[dont_flatten]] if (l_type == LIGHT_TYPE_ENV) {
@@ -2532,9 +2533,8 @@ void Sample_PrincipledNode(const ray_data_t ray, const surface_t surf,
 }
 
 // BUCKET variants: the key pass routed the resolved material type (Mix chains included), so the
-// arm chain folds to the single arm of the bucket. There is no Mix (4) variant and no
-// deferred-sky (7) dispatch; the void (9) variant exists only for the cache-Update pass, where the
-// deposit kernel inserts a cache sample for every surface hit and the lane must still store black.
+// arm chain folds to the single arm of the bucket. No Mix (4) variant; deferred sky (7) compiles
+// for the primary image pass only, where the zero store is the base shade_sky adds the sky onto.
 #if !defined(BUCKET)
 #error "shade.comp.glsl only compiles as a -DBUCKET permutation"
 #elif BUCKET <= 6
@@ -2543,13 +2543,14 @@ void Sample_PrincipledNode(const ray_data_t ray, const surface_t surf,
 #define BUCKET_KIND 2 // area light: the light body is the whole function
 #elif BUCKET == 10
 #define BUCKET_KIND 3 // simple sky: the inline env body is the whole function
-#elif BUCKET == 9 && CACHE_UPDATE
-#define BUCKET_KIND 4 // void (cache-Update only): zero return, still deposited
+#elif BUCKET == 9 && (CACHE_UPDATE || PRIMARY)
+#define BUCKET_KIND 4 // zero body: still stored (Update deposits it; the image pass needs a clean base)
+#elif BUCKET == 7 && PRIMARY && !CACHE_UPDATE
+#define BUCKET_KIND 4 // zero body: shade_sky (Primary) adds the deferred sky radiance on top of it
 #else
-#error "no shade variant for BUCKET=4/7 or for void outside the cache-Update pass"
+#error "no shade variant for BUCKET=4, for deferred sky outside the primary image pass, or for void in a secondary image pass"
 #endif
 
-#define MAT_IS(T) (BUCKET == T)
 
 vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t ray, inout vec3 out_base_color,
                   inout vec3 out_normals, inout float out_feature_w) {
@@ -2569,8 +2570,8 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     const vec2 tex_rand = get_scrambled_2d_rand(rand_dim + RAND_DIM_TEX, rand_hash, g_params.iteration - 1);
 
 #if BUCKET_KIND == 4
-    // void (the key routed a 0xffff back material): black radiance, but main() still stores so the
-    // cache deposit sees the hit
+    // zero contribution (void hit, or deferred sky whose radiance shade_sky adds later): main()
+    // still stores, so the sample base is clean and the feature temps get their zero-store.
     return vec3(0.0);
 #elif BUCKET_KIND == 3
     // key-routed simple-sky lane: the inline env body is the whole function, like the CPU
@@ -2617,8 +2618,9 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     const bool is_backfacing = (inter.prim_index < 0);
     const uint tri_index = is_backfacing ? -inter.prim_index - 1 : inter.prim_index;
 
-    // the key resolved front/back and the mix chain, so the body reads the key's material index
-    material_t mat = g_materials[g_bucket_keys[ray_slot] & MATERIAL_INDEX_BITS];
+    // the key resolved front/back and the mix chain; broadcast first so the compiler scalarizes the
+    // record load and every texture handle derived from it (the padded cell gives one key per group)
+    material_t mat = g_materials[g_bucket_keys[subgroupBroadcastFirst(ray_slot)] & MATERIAL_INDEX_BITS];
 
     const mesh_instance_t mi = g_mesh_instances[inter.obj_index];
 
@@ -2685,18 +2687,17 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
 
     // apply normal map
     [[dont_flatten]] if (mat.textures[NORMALS_TEXTURE] != 0xffffffff) {
-        vec3 normals = vec3(SampleBilinear(mat.textures[NORMALS_TEXTURE], surf.uvs, 0, tex_rand).xy, 1.0);
+        vec3 normals = vec3(SampleBilinear_Uniform(mat.textures[NORMALS_TEXTURE], surf.uvs, 0, tex_rand).xy, 1.0);
+        normals = normals * 2.0 - 1.0;
+        // only the RECONSTRUCT_Z flag is mode-specific: bindless packs it in the index, atlas in the record
 #if BINDLESS
-        normals = normals * 2.0 - 1.0;
-        if ((mat.textures[NORMALS_TEXTURE] & TEX_RECONSTRUCT_Z_BIT) != 0) {
-            normals.z = sqrt(1.0 - dot(normals.xy, normals.xy));
-        }
+        const bool reconstruct_z = (mat.textures[NORMALS_TEXTURE] & TEX_RECONSTRUCT_Z_BIT) != 0;
 #else
-        normals = normals * 2.0 - 1.0;
-        if ((g_textures[mat.textures[NORMALS_TEXTURE]].size & ATLAS_TEX_RECONSTRUCT_Z_BIT) != 0) {
+        const bool reconstruct_z = (g_textures[mat.textures[NORMALS_TEXTURE]].size & ATLAS_TEX_RECONSTRUCT_Z_BIT) != 0;
+#endif
+        if (reconstruct_z) {
             normals.z = sqrt(1.0 - dot(normals.xy, normals.xy));
         }
-#endif
         vec3 in_normal = surf.N;
         surf.N = normalize(normals[0] * surf.T + normals[2] * surf.N + normals[1] * surf.B);
         if ((mat.normal_map_strength_unorm & 0xffff) != 0xffff) {
@@ -2725,7 +2726,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
 #endif
 
 #if CACHE_QUERY
-    if (!MAT_IS(EmissiveNode)) {
+    if (BUCKET != EmissiveNode) {
         cache_grid_params_t params;
         params.cam_pos_curr = g_params.cam_pos_and_exposure.xyz;
         params.log_base = RAD_CACHE_GRID_LOGARITHM_BASE;
@@ -2760,12 +2761,12 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     ls.col = ls.L = vec3(0.0);
     ls.area = ls.pdf = 0.0;
     ls.dist_mul = 1.0;
-    if (/*pi.should_add_direct_light() &&*/ g_params.li_count != 0 && !MAT_IS(EmissiveNode)) {
+    if (/*pi.should_add_direct_light() &&*/ g_params.li_count != 0 && BUCKET != EmissiveNode) {
         const float rand_pick_light = get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT_PICK, rand_hash, g_params.iteration - 1).x;
         const vec2 rand_light_uv = get_scrambled_2d_rand(rand_dim + RAND_DIM_LIGHT, rand_hash, g_params.iteration - 1);
 
         // refractive/Principled-transmissive events legitimately sample behind-surface lights; weight/cull off there
-        const vec3 pick_N = (MAT_IS(RefractiveNode) || (MAT_IS(PrincipledNode) && (mat.metallic_and_transmission >> 16u) != 0u))
+        const vec3 pick_N = (BUCKET == RefractiveNode || (BUCKET == PrincipledNode && (mat.metallic_and_transmission >> 16u) != 0u))
                                 ? vec3(0.0)
                                 : surf.N;
         SampleLightSource(surf.P, surf.T, surf.B, surf.N, pick_N, rand_pick_light, rand_light_uv, tex_rand, ls);
@@ -2776,7 +2777,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     vec3 base_color = vec3(mat.base_color[0], mat.base_color[1], mat.base_color[2]);
     [[dont_flatten]] if (mat.textures[BASE_TEXTURE] != 0xffffffff) {
         const float base_lod = get_texture_lod(texSize(mat.textures[BASE_TEXTURE]), lambda);
-        base_color *= SampleBilinear(mat.textures[BASE_TEXTURE], surf.uvs, int(base_lod), tex_rand, true /* YCoCg */, true /* SRGB */).rgb;
+        base_color *= SampleBilinear_Uniform(mat.textures[BASE_TEXTURE], surf.uvs, int(base_lod), tex_rand, true /* YCoCg */, true /* SRGB */).rgb;
     }
 
     out_base_color = base_color;
@@ -2796,7 +2797,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     float roughness = unpack_unorm_16(mat.roughness_and_anisotropic & 0xffff);
     [[dont_flatten]] if (mat.textures[ROUGH_TEXTURE] != 0xffffffff) {
         const float roughness_lod = get_texture_lod(texSize(mat.textures[ROUGH_TEXTURE]), lambda);
-        roughness *= SampleBilinear(mat.textures[ROUGH_TEXTURE], surf.uvs, int(roughness_lod), tex_rand, false /* YCoCg */, true /* SRGB */).r;
+        roughness *= SampleBilinear_Uniform(mat.textures[ROUGH_TEXTURE], surf.uvs, int(roughness_lod), tex_rand, false /* YCoCg */, true /* SRGB */).r;
     }
 #if CACHE_UPDATE
     roughness = max(roughness, RAD_CACHE_MIN_ROUGHNESS);
@@ -2829,7 +2830,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
     float feature_w = 1.0;
     vec3 feat_defer_col = base_color;
 
-    [[dont_flatten]] if (MAT_IS(DiffuseNode)) {
+    [[dont_flatten]] if (BUCKET == DiffuseNode) {
 #if USE_NEE
         [[dont_flatten]] if (ls.pdf > 0.0 && (ls.ray_flags & RAY_TYPE_DIFFUSE_BIT) != 0 && N_dot_L > 0.0) {
             col += Evaluate_DiffuseNode(ls, ray, surf, base_color, roughness,
@@ -2839,7 +2840,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         [[dont_flatten]] if (diff_depth < get_diff_depth(g_params.max_ray_depth) && total_depth < g_params.max_total_depth) {
             Sample_DiffuseNode(ray, surf, base_color, roughness, rand_bsdf_uv, new_ray);
         }
-    } else [[dont_flatten]] if (MAT_IS(GlossyNode)) {
+    } else [[dont_flatten]] if (BUCKET == GlossyNode) {
         // single specular closure: write-vs-defer blend from its diffuse share alone
         feature_w = smoothstep(0.0, 0.5, smoothstep(0.0, 0.15, roughness * roughness));
 #if USE_NEE
@@ -2851,7 +2852,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         [[dont_flatten]] if (spec_depth < get_spec_depth(g_params.max_ray_depth) && total_depth < g_params.max_total_depth) {
             Sample_GlossyNode(ray, surf, base_color, roughness, regularize_alpha, rand_bsdf_uv, new_ray);
         }
-    } else [[dont_flatten]] if (MAT_IS(RefractiveNode)) {
+    } else [[dont_flatten]] if (BUCKET == RefractiveNode) {
         feature_w = smoothstep(0.0, 0.5, smoothstep(0.0, 0.15, roughness * roughness));
 #if USE_NEE
         [[dont_flatten]] if (ls.pdf > 0.0 && (ls.ray_flags & RAY_TYPE_REFR_BIT) != 0 && N_dot_L < 0.0) {
@@ -2864,7 +2865,7 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
             Sample_RefractiveNode(ray, surf, base_color, roughness, regularize_alpha, is_backfacing, mat.ior, ext_ior, rand_bsdf_uv,
                                   new_ray);
         }
-    } else [[dont_flatten]] if (MAT_IS(EmissiveNode)) {
+    } else [[dont_flatten]] if (BUCKET == EmissiveNode) {
         float mis_weight = 1.0;
 #if USE_NEE && !PRIMARY
         [[dont_flatten]] if ((mat.flags & MAT_FLAG_IMP_SAMPLE) != 0) {
@@ -2903,18 +2904,18 @@ vec3 ShadeSurface(const int ray_slot, const hit_data_t inter, const ray_data_t r
         }
 #endif
         col += mis_weight * mat.tangent_rotation_or_strength * base_color;
-    } else [[dont_flatten]] if (MAT_IS(PrincipledNode)) {
+    } else [[dont_flatten]] if (BUCKET == PrincipledNode) {
         float metallic = unpack_unorm_16(mat.metallic_and_transmission & 0xffff);
         [[dont_flatten]] if (mat.textures[METALLIC_TEXTURE] != 0xffffffff) {
             const float metallic_lod = get_texture_lod(texSize(mat.textures[METALLIC_TEXTURE]), lambda);
-            metallic *= SampleBilinear(mat.textures[METALLIC_TEXTURE], surf.uvs, int(metallic_lod), tex_rand).r;
+            metallic *= SampleBilinear_Uniform(mat.textures[METALLIC_TEXTURE], surf.uvs, int(metallic_lod), tex_rand).r;
         }
 
         float ior_level = unpack_unorm_16(mat.ior_level_and_specular_tint0 & 0xffff);
         [[dont_flatten]] if (mat.textures[IOR_LEVEL_TEXTURE] != 0xffffffff) {
             const uint ior_level_tex = mat.textures[IOR_LEVEL_TEXTURE];
             const float ior_level_lod = get_texture_lod(texSize(ior_level_tex), lambda);
-            vec4 ior_level_color = SampleBilinear(ior_level_tex, surf.uvs, int(ior_level_lod), tex_rand);
+            vec4 ior_level_color = SampleBilinear_Uniform(ior_level_tex, surf.uvs, int(ior_level_lod), tex_rand);
             [[flatten]] if ((ior_level_tex & TEX_SRGB_BIT) != 0) {
                 ior_level_color.rgb = srgb_to_linear(ior_level_color.rgb);
             }
@@ -3097,6 +3098,10 @@ void main() {
         return;
     }
     const int index = int(g_bucket_perm[base + wg_index]);
+    // the scan pads each cell range to a whole group; a pad invocation shades nothing
+    if (index == int(BUCKET_PAD_SLOT)) {
+        return;
+    }
 
 #if PRIMARY
     const int ray_index = index;

@@ -48,7 +48,8 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
         }
     }
 
-    if (uniform_data) {
+    if (uniform_data && prog->pc_param_index() >= 0) {
+        // a variant whose cs DCEs g_params (the bucket 7/9 zero bodies) has no pc CBV range at all
         ++descr_sizes.cbv_srv_uav_count;
     }
 
@@ -209,7 +210,9 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
             dest_handle.ptr += SAMPLER_INCR * descr_index;
 
             device->CopyDescriptorsSimple(1, dest_handle, src_handle, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-        } else if (b.trg == eBindTarget::DescrTable && b.handle.descr_table->count) {
+        } else if (b.trg == eBindTarget::DescrTable && b.handle.descr_table->count && prog->has_descr_table(b.loc)) {
+            // dxc DCEs unused resources: a zero-body variant declares no bindless (loc 2) table at all,
+            // setting an undeclared root parameter is an out-of-bounds call (NV driver AVs on it)
             if (b.handle.descr_table->gpu_ptr) {
                 cmd_buf->SetComputeRootDescriptorTable(b.loc,
                                                        D3D12_GPU_DESCRIPTOR_HANDLE{b.handle.descr_table->gpu_ptr});
@@ -246,7 +249,7 @@ void Ray::Dx::PrepareDescriptors(Context *ctx, ID3D12GraphicsCommandList *cmd_bu
         }
     }
 
-    if (uniform_data) {
+    if (uniform_data && prog->pc_param_index() >= 0) {
         uint8_t *out_uniform_data =
             ctx->uniform_data_bufs[ctx->backend_frame].mapped_ptr() + ctx->uniform_data_buf_offs[ctx->backend_frame];
         memcpy(out_uniform_data, uniform_data, uniform_data_len);

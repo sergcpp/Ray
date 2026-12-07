@@ -132,27 +132,17 @@ void Ray::Dx::Scene::ClearBindlessTextureSlot_nolock(const uint32_t index) {
     device->CreateShaderResourceView(nullptr, &null_srv, dest_handle);
 }
 
-void Ray::Dx::Scene::TransitionBindlessTextures_nolock() {}
-
-void Ray::Dx::Scene::FinalizeBindlessTextures_nolock(Buffer &tex_sizes_stage) {
+void Ray::Dx::Scene::TransitionBindlessTextures_nolock() {
     CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
 
-    { // Transition resources
-        std::vector<TransitionInfo> img_transitions;
-        img_transitions.reserve(bindless_textures_.size());
+    std::vector<TransitionInfo> img_transitions;
+    img_transitions.reserve(bindless_textures_.size());
 
-        for (const auto &tex : bindless_textures_) {
-            img_transitions.emplace_back(&tex, eResState::ShaderResource);
-        }
-
-        TransitionResourceStates(cmd_buf, AllStages, AllStages, img_transitions);
+    for (const auto &tex : bindless_textures_) {
+        img_transitions.emplace_back(&tex, eResState::ShaderResource);
     }
 
-    CopyBufferToBuffer(tex_sizes_stage, 0, bindless_tex_data_.tex_sizes, 0, bindless_tex_data_.tex_sizes.size(),
-                       cmd_buf);
-
-    TransitionInfo trans(&bindless_tex_data_.tex_sizes, eResState::ShaderResource);
-    TransitionResourceStates(cmd_buf, AllStages, AllStages, {&trans, 1});
+    TransitionResourceStates(cmd_buf, AllStages, AllStages, img_transitions);
 
     EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
 }

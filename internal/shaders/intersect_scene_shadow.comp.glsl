@@ -296,7 +296,7 @@ vec3 IntersectSceneShadow(shadow_ray_t r) {
             if (mat.type == MixNode) {
                 float mix_val = mat.tangent_rotation_or_strength;
                 if (mat.textures[BASE_TEXTURE] != 0xffffffff) {
-                    mix_val *= SampleBilinear(mat.textures[BASE_TEXTURE], sh_uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
+                    mix_val *= SampleBilinear_NonUniform(mat.textures[BASE_TEXTURE], sh_uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
                 }
 
                 STACK_PUSH2(mat.textures[MIX_MAT1], weight * (1.0 - mix_val));
@@ -382,7 +382,7 @@ vec3 IntersectSceneShadow(shadow_ray_t r) {
                 if (mat.type == MixNode) {
                     float mix_val = mat.tangent_rotation_or_strength;
                     if (mat.textures[BASE_TEXTURE] != 0xffffffff) {
-                        mix_val *= SampleBilinear(mat.textures[BASE_TEXTURE], sh_uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
+                        mix_val *= SampleBilinear_NonUniform(mat.textures[BASE_TEXTURE], sh_uvs, 0, tex_rand, true /* YCoCg */, true /* SRGB */).r;
                     }
 
                     STACK_PUSH2(mat.textures[MIX_MAT1], weight * (1.0 - mix_val));

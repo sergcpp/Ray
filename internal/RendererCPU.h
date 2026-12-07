@@ -99,9 +99,10 @@ class SIMDPolicy {
                                                eSpatialCacheMode cache_mode, const scene_data_t &sc,
                                                const Cpu::TexStorageBase *const textures[], const uint32_t rand_seq[],
                                                const uint32_t rand_seed, const int iteration, uint32_t out_keys[],
-                                               float out_mix_weights[], uint32_t out_counts[NUM_SHADING_BUCKETS]) {
+                                               float out_mix_weights[], uint32_t out_hist[], const uint32_t key_space) {
         Ref::ComputeHitBuckets(inters, rays, cache_mode, sc, textures, rand_seq, rand_seed, iteration,
-                               {out_keys, uint32_t(rays.size())}, {out_mix_weights, uint32_t(rays.size())}, out_counts);
+                               {out_keys, uint32_t(rays.size())}, {out_mix_weights, uint32_t(rays.size())}, out_hist,
+                               key_space);
     }
 
     static force_inline int SortRays_CPU(Span<const ray_data_t> rays, const float root_min[3], const float cell_size[3],
@@ -285,10 +286,8 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
         }
     }
 
-    // Bucket keys + the per-bucket fetch order, materialized once so each bucket is a contiguous shade
-    // range. Ranges are padded to whole ray packets (the SIMD shade reads packets, never single lanes);
-    // pad slots fetch the neutral packet appended here, whose mask is 0 so it shades nothing.
-    // offsets[] and the return value are in ray packets, like every span the shade stage slices.
+    // Bucket keys + fetch order per (bucket, key) cell, padded to whole ray packets: pad slots fetch the
+    // neutral packet appended here. offsets[] and the return value are in packets, like the shade's spans.
     template <typename PD>
     uint32_t BuildBuckets(PD &p, aligned_vector<typename SIMDPolicy::RayDataType> &rays,
                           aligned_vector<typename SIMDPolicy::HitDataType> &inters, const scene_data_t &sc,
@@ -296,19 +295,17 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
                           const uint32_t rand_seed, const int iteration, const Cpu::TexStorageBase *const textures[],
                           uint32_t offsets[NUM_SHADING_BUCKETS + 1]) {
         constexpr uint32_t lanes = uint32_t(SIMDPolicy::ray_lanes);
-        // Padded ranges hold up to NUM_SHADING_BUCKETS more packets than the run they cover, and the shade
-        // stage emits at most one output packet per input packet: the ray/hit scratch is grown to that
-        // bound and stays grown, because the next stage consumes a run that long.
-        uint32_t slack_pkts = uint32_t(rays.size() > inters.size() ? rays.size() : inters.size());
-        if (active_pkts + NUM_SHADING_BUCKETS + 1 > slack_pkts) {
-            slack_pkts = active_pkts + NUM_SHADING_BUCKETS + 1;
+        // One neutral pad slot right behind the active run: the padded run's length is only known after the
+        // key pass, so the scratch grows again below.
+        const uint32_t pad_slot = active_pkts;
+        if (rays.size() < pad_slot + 1) {
+            rays.resize(pad_slot + 1);
         }
-        rays.resize(slack_pkts);
-        inters.resize(slack_pkts);
-        const uint32_t pad_slot = slack_pkts - 1;
-        // mask 0 shades nothing. The slot is keyed as a miss (v < 0) with a unit direction: the sky-simple
-        // body then takes its env path with valid rays, and a material-bucket body returns before the
-        // material walk instead of shading a fake hit with degenerate surface data.
+        if (inters.size() < pad_slot + 1) {
+            inters.resize(pad_slot + 1);
+        }
+        // mask 0 shades nothing; keyed as a miss (v < 0) with a unit direction so the sky-simple body takes
+        // its env path and a material body returns before the material walk instead of shading a fake hit.
         rays[pad_slot] = typename SIMDPolicy::RayDataType{};
         rays[pad_slot].d[2] = -1.0f;
         inters[pad_slot] = typename SIMDPolicy::HitDataType{};
@@ -316,17 +313,23 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
         const uint32_t sentinel = pad_slot * lanes; // first lane of the shared pad slot
 
         const uint32_t active_lanes = active_pkts * lanes;
-        // keys must cover the pad-slot source as well as the active range
-        p.bucket_keys.resize(slack_pkts * lanes);
+        // only the sentinel source is read outside the active range: every pad entry points at it
+        p.bucket_keys.resize(active_lanes + lanes);
         std::fill(p.bucket_keys.begin() + active_lanes, p.bucket_keys.end(), 0u); // pad slots key as mat 0
-        p.bucket_key_mws.resize(slack_pkts * lanes);
-        std::fill(p.bucket_key_mws.begin(), p.bucket_key_mws.end(), 1.0f); // the key pass overwrites active lanes
-        p.bucket_perm.resize(active_lanes + NUM_SHADING_BUCKETS * lanes);
-        uint32_t counts[NUM_SHADING_BUCKETS] = {}; // the counting pass only adds, like the GPU counter buffer
+        p.bucket_key_mws.resize(active_lanes + lanes);
+        std::fill(p.bucket_key_mws.begin() + active_lanes, p.bucket_key_mws.end(), 1.0f);
+        // The (bucket, key) counter grid - key is a material index; the non-material buckets all key 0.
+        const uint32_t key_space = uint32_t(sc.material_buckets.size()) + 1;
+        assert(key_space <= (1u << 14) && "material keys must fit the 14-bit tri_materials packing");
+        p.bucket_hist.assign(NUM_SHADING_BUCKETS * key_space, 0u);
+        // Each non-empty grid cell is padded up to a whole packet, so the perm needs at most (lanes - 1)
+        // extra lanes per cell - a bound set by the scene's key count, not by the ray count.
+        p.bucket_perm.resize(active_lanes + (lanes - 1) * NUM_SHADING_BUCKETS * key_space);
+        // the counting pass only adds into the grid, like the GPU counter buffer
         SIMDPolicy::ComputeHitBuckets({inters.data(), active_pkts}, {rays.data(), active_pkts}, cache_mode, sc,
                                       textures, rand_seq, rand_seed, iteration, p.bucket_keys.data(),
-                                      p.bucket_key_mws.data(), counts);
-        Ref::BuildBucketPermutation({p.bucket_keys.data(), active_lanes}, counts,
+                                      p.bucket_key_mws.data(), p.bucket_hist.data(), key_space);
+        Ref::BuildBucketPermutation({p.bucket_keys.data(), active_lanes}, p.bucket_hist.data(), key_space,
                                     {p.bucket_perm.data(), p.bucket_perm.size()}, offsets, lanes, sentinel);
         for (int b = 0; b <= NUM_SHADING_BUCKETS; ++b) {
             offsets[b] /= lanes; // perm stays lane-granular, the shade ranges are packet-granular
@@ -338,6 +341,14 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
         assert(offsets[int(eShadingNode::Mix)] == offsets[int(eShadingNode::Mix) + 1]);
 
         const uint32_t gathered_pkts = offsets[NUM_SHADING_BUCKETS];
+        // A padded run is longer than its source run and the sort stage gathers it back into these
+        // buffers, so the ray/hit scratch keeps the high-water mark of the runs any stage can produce.
+        if (rays.size() < gathered_pkts + 1) {
+            rays.resize(gathered_pkts + 1);
+        }
+        if (inters.size() < gathered_pkts + 1) {
+            inters.resize(gathered_pkts + 1);
+        }
         // padded ranges hold a few more packets than the original run: keep the shade outputs sized for them
         if (p.secondary_rays.size() < gathered_pkts) {
             p.secondary_rays.resize(gathered_pkts);
@@ -345,25 +356,25 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
         if (p.shadow_rays.size() < gathered_pkts) {
             p.shadow_rays.resize(gathered_pkts);
         }
-        // the sort scratch is sized off the primary rect: a padded run is longer, and the sort writes one
-        // scan_values entry per lane of the run it sorts
-        if (p.scan_values.size() < slack_pkts * lanes) {
-            p.scan_values.resize(slack_pkts * lanes);
-            p.chunks.resize(slack_pkts * lanes);
-            p.chunks_temp.resize(slack_pkts * lanes);
+        // the sort scratch is sized off the ray scratch and the primary rect: the sort writes one
+        // scan_values entry per lane of the (padded, so longer) run it sorts
+        if (p.scan_values.size() < rays.size() * lanes) {
+            p.scan_values.resize(rays.size() * lanes);
+            p.chunks.resize(rays.size() * lanes);
+            p.chunks_temp.resize(rays.size() * lanes);
         }
-        if (p.hash_values.size() < slack_pkts) {
-            p.hash_values.resize(slack_pkts);
+        if (p.hash_values.size() < rays.size()) {
+            p.hash_values.resize(rays.size());
         }
 
         p.gathered_rays.resize(gathered_pkts);
         p.gathered_hits.resize(gathered_pkts);
         // GatherRays stops at the first all-mask-off output packet: if a bucket range held a whole pad
         // packet, the hit gather (no such early exit) would desync from the ray gather. See the pad-slot key.
-        [[maybe_unused]] const int ray_pkts = SIMDPolicy::GatherRays({rays.data(), slack_pkts}, p.bucket_perm.data(),
+        [[maybe_unused]] const int ray_pkts = SIMDPolicy::GatherRays({rays.data(), rays.size()}, p.bucket_perm.data(),
                                                                      {p.gathered_rays.data(), gathered_pkts});
         assert(ray_pkts == int(gathered_pkts));
-        SIMDPolicy::GatherHits({inters.data(), slack_pkts}, p.bucket_perm.data(),
+        SIMDPolicy::GatherHits({inters.data(), inters.size()}, p.bucket_perm.data(),
                                {p.gathered_hits.data(), gathered_pkts});
         p.gathered_mat.resize(gathered_pkts * lanes);
         p.gathered_mw.resize(gathered_pkts * lanes);
@@ -484,7 +495,8 @@ template <typename SIMDPolicy> struct PassData {
     std::vector<int> head_flags;
     std::vector<uint32_t> scan_values;
 
-    std::vector<uint32_t> bucket_keys; // (bucket << BUCKET_KEY_SHIFT) | material index
+    std::vector<uint32_t> bucket_keys; // (bucket << BUCKET_KEY_SHIFT) | material (or light) key
+    std::vector<uint32_t> bucket_hist; // (bucket * key_space + key) counter grid, the GPU counter-buffer twin
     std::vector<uint32_t> bucket_perm; // fetch order inside a bucket: perm[dest] = source lane index
     aligned_vector<typename SIMDPolicy::RayDataType> gathered_rays; // bucket-permuted shade input
     aligned_vector<typename SIMDPolicy::HitDataType> gathered_hits;
