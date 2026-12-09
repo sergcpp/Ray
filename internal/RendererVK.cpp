@@ -943,7 +943,8 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
     }
 #endif
 
-    if (getenv("RAY_BUCKET_VERIFY")) { // debug-only partition check (VK); costs a queue wait per frame
+#if 0
+    { // debug-only partition check (VK); costs a queue wait per frame
         ctx_->api().vkQueueWaitIdle(ctx_->graphics_queue());
 
         CommandBuffer vcmd = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -1062,6 +1063,7 @@ void Ray::Vk::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
         fflush(stdout);
         vbuf.Unmap();
     }
+#endif
 
     frame_dirty_ = base_color_dirty_ = depth_normals_dirty_ = true;
 }
