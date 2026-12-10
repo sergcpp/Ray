@@ -40,6 +40,7 @@ Ray::Mtl::ImageAtlas::~ImageAtlas() {
     if (img_) {
         img_->release();
     }
+    ctx_->DeferPoolFree(std::move(allocation_)); // in-flight render CBs may still sample the pages
 }
 
 template <typename T, int N>
