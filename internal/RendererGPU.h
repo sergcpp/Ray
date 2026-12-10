@@ -167,7 +167,7 @@ class Renderer : public RendererBase {
     // the padded range offsets shade reads, the per-(bucket, key) histogram + scatter cursors grid,
     // and the per-slot mix-chain weight the key computes for the shade variants
     Buffer bucket_keys_buf_, bucket_perm_buf_, bucket_scratch_buf_, bucket_grid_buf_, bucket_mix_weights_buf_;
-    // (bucket, key) grid row stride: max(materials, lights) + 1, from the scene (0 = not sized yet)
+    // (bucket, key) grid row stride: material count + 1, from the scene (0 = not sized yet)
     uint32_t key_space_ = 0;
 
     static_assert(BUCKET_SCRATCH_SIZE == NUM_SHADING_BUCKETS + 1,
@@ -311,7 +311,7 @@ class Renderer : public RendererBase {
     void kernel_BucketScatter(CommandBuffer cmd_buf, const Buffer &indir_args, int indir_args_index,
                               const Buffer &counters, int counter_index, const Buffer &keys, const Buffer &inout_grid,
                               const Buffer &out_perm);
-    // The (bucket, key) grid and the perm's pad slack scale with the scene's material/light counts,
+    // The (bucket, key) grid and the perm's pad slack scale with the scene's material count,
     // so they are sized (and re-sized) from the scene, not from the resolution.
     void EnsureBucketPartition_(uint32_t materials_count);
     uint32_t BucketPermEntries_() const;

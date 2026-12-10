@@ -4469,6 +4469,9 @@ void Ray::NS::ComputeHitBuckets(Span<const hit_data_t<S>> inters, Span<const ray
             where(is_backfacing, mat_index) = packed_mi >> 16;
             mat_index &= ivec<S>((MATERIAL_INDEX_BITS << 16) | MATERIAL_INDEX_BITS);
             where(is_backfacing & no_back_mi, mat_index) = 0; // the 0xffff marker is not a material index
+            // miss / area-light lanes key 0 like REF and the GPU key: a stray key would split the
+            // bucket into a second cell and waste a padded invocation
+            mat_index = select(is_geom_hit, mat_index, ivec<S>{0});
 
             ivec<S> mat_type = gather(reinterpret_cast<const int *>(sc.material_buckets.data()), mat_index) & 0xff;
 #ifndef NDEBUG
