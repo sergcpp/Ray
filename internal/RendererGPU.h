@@ -175,11 +175,12 @@ class Renderer : public RendererBase {
 
     Buffer temp_cache_data_buf_, temp_lock_buf_;
 
-    Buffer pixel_readback_buf_, base_color_readback_buf_, depth_normals_readback_buf_;
+    Buffer pixel_readback_buf_, base_color_readback_buf_, depth_normals_readback_buf_, variance_readback_buf_;
     mutable bool pixel_readback_is_tonemapped_ = false;
-    mutable bool frame_dirty_ = true, base_color_dirty_ = true, depth_normals_dirty_ = true;
+    mutable bool frame_dirty_ = true, base_color_dirty_ = true, depth_normals_dirty_ = true, variance_dirty_ = true;
 
-    const color_rgba_t *frame_pixels_ = nullptr, *base_color_pixels_ = nullptr, *depth_normals_pixels_ = nullptr;
+    const color_rgba_t *frame_pixels_ = nullptr, *base_color_pixels_ = nullptr, *depth_normals_pixels_ = nullptr,
+                       *variance_pixels_ = nullptr;
     std::vector<shl1_data_t> sh_data_host_;
 
     Buffer unet_weights_;
@@ -442,6 +443,9 @@ inline Ray::NS::Renderer::~Renderer() {
     if (depth_normals_readback_buf_) {
         depth_normals_readback_buf_.Unmap();
     }
+    if (variance_readback_buf_) {
+        variance_readback_buf_.Unmap();
+    }
 }
 
 inline Ray::SceneBase *Ray::NS::Renderer::CreateScene() {
@@ -514,6 +518,13 @@ inline void Ray::NS::Renderer::Resize(const int w, const int h) {
     depth_normals_readback_buf_ = Buffer{"Depth Normals Stage Buf", ctx_.get(), eBufType::Readback,
                                          uint32_t(round_up(4 * w * sizeof(float), ImageDataPitchAlignment) * h)};
     depth_normals_pixels_ = (const color_rgba_t *)depth_normals_readback_buf_.Map(true /* persistent */);
+    if (variance_readback_buf_) {
+        variance_readback_buf_.Unmap();
+        variance_pixels_ = nullptr;
+    }
+    variance_readback_buf_ = Buffer{"Variance Stage Buf", ctx_.get(), eBufType::Readback,
+                                    uint32_t(round_up(4 * w * sizeof(float), ImageDataPitchAlignment) * h)};
+    variance_pixels_ = (const color_rgba_t *)variance_readback_buf_.Map(true /* persistent */);
 
     prim_rays_buf_ =
         Buffer{"Primary Rays", ctx_.get(), eBufType::Storage, uint32_t(sizeof(Types::ray_data_t) * num_pixels)};

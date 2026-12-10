@@ -850,7 +850,7 @@ void Ray::Dx::Renderer::RenderScene(const SceneBase &scene, RegionContext &regio
 
     ctx_->backend_frame = (ctx_->backend_frame + 1) % MaxFramesInFlight;
 #endif
-    frame_dirty_ = base_color_dirty_ = depth_normals_dirty_ = true;
+    frame_dirty_ = base_color_dirty_ = depth_normals_dirty_ = variance_dirty_ = true;
 }
 
 void Ray::Dx::Renderer::DenoiseImage(const RegionContext &region) {
@@ -1708,11 +1708,15 @@ Ray::color_data_rgba_t Ray::Dx::Renderer::get_pixels_ref(const bool tonemap) con
 }
 
 Ray::color_data_rgba_t Ray::Dx::Renderer::get_aux_pixels_ref(const eAUXBuffer buf) const {
-    bool &dirty_flag = (buf == eAUXBuffer::BaseColor) ? base_color_dirty_ : depth_normals_dirty_;
+    const bool is_base_color = buf == eAUXBuffer::BaseColor;
+    const bool is_variance = buf == eAUXBuffer::Variance;
 
-    const auto &buffer_to_use = (buf == eAUXBuffer::BaseColor) ? base_color_buf_ : depth_normals_buf_;
+    bool &dirty_flag = is_base_color ? base_color_dirty_ : (is_variance ? variance_dirty_ : depth_normals_dirty_);
+
+    const auto &buffer_to_use =
+        is_base_color ? base_color_buf_ : (is_variance ? temp_buf0_ : depth_normals_buf_);
     const auto &stage_buffer_to_use =
-        (buf == eAUXBuffer::BaseColor) ? base_color_readback_buf_ : depth_normals_readback_buf_;
+        is_base_color ? base_color_readback_buf_ : (is_variance ? variance_readback_buf_ : depth_normals_readback_buf_);
 
     if (dirty_flag) {
         CommandBuffer cmd_buf = BegSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->temp_command_pool());
@@ -1738,8 +1742,9 @@ Ray::color_data_rgba_t Ray::Dx::Renderer::get_aux_pixels_ref(const eAUXBuffer bu
         dirty_flag = false;
     }
 
-    return {((buf == eAUXBuffer::BaseColor) ? base_color_pixels_ : depth_normals_pixels_),
-            round_up(w_, ImageDataPitchAlignment / sizeof(color_rgba_t))};
+    const color_rgba_t *pixels = is_base_color ? base_color_pixels_ : (is_variance ? variance_pixels_
+                                                                                   : depth_normals_pixels_);
+    return {pixels, round_up(w_, ImageDataPitchAlignment / sizeof(color_rgba_t))};
 }
 
 Ray::GpuImage Ray::Dx::Renderer::get_native_raw_pixels() const {

@@ -406,6 +406,8 @@ template <typename SIMDPolicy> class Renderer : public RendererBase, private SIM
             return {base_color_buf_.data(), w_};
         } else if (buf == eAUXBuffer::DepthNormals) {
             return color_data_rgba_t{depth_normals_buf_.data(), w_};
+        } else if (buf == eAUXBuffer::Variance) {
+            return color_data_rgba_t{temp_buf_.data(), w_};
         }
         return {};
     }

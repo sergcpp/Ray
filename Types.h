@@ -46,7 +46,7 @@ using color_data_rgb_t = color_data_t<float, 3>;
 using color_data_rg_t = color_data_t<float, 2>;
 using color_data_r_t = color_data_t<float, 1>;
 
-enum class eAUXBuffer : uint32_t { SHL1 = 0, BaseColor = 1, DepthNormals = 2 };
+enum class eAUXBuffer : uint32_t { SHL1 = 0, BaseColor = 1, DepthNormals = 2, Variance = 3 };
 
 struct shl1_data_t {
     float coeff_r[4], coeff_g[4], coeff_b[4];
