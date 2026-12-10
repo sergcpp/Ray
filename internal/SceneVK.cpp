@@ -344,8 +344,6 @@ std::pair<uint32_t, uint32_t> Ray::Vk::Scene::Build_HWRT_BLAS_nolock(const uint3
     const uint32_t needed_total_acc_struct_size =
         uint32_t(round_up(int(size_info.accelerationStructureSize), AccStructAlignment));
 
-    const std::pair<uint32_t, uint32_t> blas_index = rt_mesh_blases_.Allocate(1);
-
     //
     // Allocate memory
     //
@@ -436,6 +434,10 @@ std::pair<uint32_t, uint32_t> Ray::Vk::Scene::Build_HWRT_BLAS_nolock(const uint3
         assert(mem_alloc.offset != 0xffffffff);
     }
 
+    // Reserve the slot only after the failure returns above - a failed build must not leak a
+    // SparseStorage slot; its sentinel node_index would poison RemoveMesh_nolock's Erase.
+    const std::pair<uint32_t, uint32_t> blas_index = rt_mesh_blases_.Allocate(1);
+
     rt_mesh_blases_[blas_index.first].mem_alloc = mem_alloc;
 
     { // Submit compaction commands
@@ -494,6 +496,12 @@ void Ray::Vk::Scene::Rebuild_HWRT_TLAS_nolock() {
     for (auto it = mesh_instances_.cbegin(); it != mesh_instances_.cend(); ++it) {
         const mesh_instance_t &instance = *it;
         const mesh_t &m = meshes_[instance.mesh_index];
+
+        // AddMesh stores the BLAS sentinel node_index unconditionally when the build failed
+        if (m.node_index == 0xffffffff || rt_mesh_blases_[m.node_index].acc.vk_handle() == VK_NULL_HANDLE) {
+            log_->Error("Skipping TLAS instance with failed BLAS build");
+            continue;
+        }
 
         float mi_min[3], mi_max[3];
         TransformBoundingBox(m.bbox_min, m.bbox_max, instance.xform, mi_min, mi_max);
