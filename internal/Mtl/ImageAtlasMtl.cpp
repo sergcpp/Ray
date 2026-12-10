@@ -220,7 +220,7 @@ int Ray::Mtl::ImageAtlas::Allocate(const int _res[2], int pos[2]) {
 }
 
 bool Ray::Mtl::ImageAtlas::Free(const int page, const int pos[2]) {
-    if (page < 0 || page > int(splitters_.size())) {
+    if (page < 0 || page >= int(splitters_.size())) {
         return false;
     }
     // TODO: fill with black in debug
