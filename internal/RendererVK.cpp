@@ -1131,7 +1131,7 @@ void Ray::Vk::Renderer::DenoiseImage(const RegionContext &region) {
     }
 
     timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
-    denoise_pending_frame_ = ctx_->backend_frame;
+    MarkDenoisePending_();
 
     //////////////////////////////////////////////////////////////////////////////////
 
@@ -1444,7 +1444,7 @@ void Ray::Vk::Renderer::DenoiseImage(const int pass, const RegionContext &region
 
     if (pass == 15) {
         timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
-        denoise_pending_frame_ = ctx_->backend_frame;
+        MarkDenoisePending_();
 
 #ifdef RAY_ENABLE_GPU_DEBUG
         ctx_->api().vkCmdEndDebugUtilsLabelEXT(cmd_buf);
@@ -1483,6 +1483,7 @@ void Ray::Vk::Renderer::DenoiseImage(const int pass, const RegionContext &region
                 ctx_->log()->Error("Failed to submit into a queue!");
             }
 
+            ctx_->frame_cpu_synced[ctx_->backend_frame] = false;
             ctx_->render_finished_semaphore_is_set[ctx_->backend_frame] = true;
             ctx_->render_finished_semaphore_is_set[prev_frame] = false;
 

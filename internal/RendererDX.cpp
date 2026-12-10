@@ -917,13 +917,15 @@ void Ray::Dx::Renderer::DenoiseImage(const RegionContext &region) {
     }
 
     timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
-    denoise_pending_frame_ = ctx_->backend_frame;
+    MarkDenoisePending_();
 
     //////////////////////////////////////////////////////////////////////////////////
 
 #if RUN_IN_LOCKSTEP
     EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
 #else
+    ctx_->ResolveTimestampQueries(ctx_->backend_frame);
+
     hr = cmd_buf->Close();
     if (FAILED(hr)) {
         return;
@@ -1206,11 +1208,13 @@ void Ray::Dx::Renderer::DenoiseImage(const int pass, const RegionContext &region
 
     if (pass == 15) {
         timestamps_[ctx_->backend_frame].denoise[1] = ctx_->WriteTimestamp(cmd_buf, false);
-        denoise_pending_frame_ = ctx_->backend_frame;
+        MarkDenoisePending_();
 
 #if RUN_IN_LOCKSTEP
         EndSingleTimeCommands(ctx_->api(), ctx_->device(), ctx_->graphics_queue(), cmd_buf, ctx_->temp_command_pool());
 #else
+        ctx_->ResolveTimestampQueries(ctx_->backend_frame);
+
         HRESULT hr = cmd_buf->Close();
         if (FAILED(hr)) {
             return;
