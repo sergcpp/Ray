@@ -196,8 +196,6 @@ const float SKY_CLOUD_EXP_SCALE_B = 0.02f;
 const float SKY_CLOUD_GAIN_R = 2.1f;
 const float SKY_CLOUD_GAIN_G = 0.84f;
 const float SKY_CLOUD_GAIN_B = 0.42f;
-// 1 = pure single-scatter march (no Wrenninge fit, no MS LUT), matches against the Eng PT integrator
-const int SKY_SINGLE_SCATTER = 0;
 // gain of the air multiscatter LUT term inside the cloud march; the PT has no such term
 const float SKY_CLOUD_AMBIENT_GAIN = 1.0f;
 // Normalizes the mean linear value of the moon texture (~0.318) to the physical lunar albedo (~0.113), so that

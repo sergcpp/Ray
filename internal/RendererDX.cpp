@@ -1849,6 +1849,9 @@ bool Ray::Dx::Renderer::InitUNetFilterPipelines(
     return result;
 }
 
+#pragma warning(push)
+#pragma warning(disable : 6262) // Function uses a lot of stack
+
 bool Ray::Dx::Renderer::InitPipelines(ILog *log,
                                       const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {
     SmallVector<std::tuple<Shader &, const char *, Span<const uint8_t>, eShaderType, bool>, 32> shaders_to_init = {
@@ -2315,6 +2318,8 @@ bool Ray::Dx::Renderer::InitPipelines(ILog *log,
 
     return result;
 }
+
+#pragma warning(pop)
 
 Ray::RendererBase *Ray::Dx::CreateRenderer(const settings_t &s, ILog *log,
                                            const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {

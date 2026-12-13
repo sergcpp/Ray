@@ -2365,6 +2365,9 @@ void Ray::Vk::Renderer::kernel_DebugRT(CommandBuffer cmd_buf, const scene_data_t
                     ctx_->default_descr_alloc(), ctx_->log());
 }
 
+#pragma warning(push)
+#pragma warning(disable : 6262) // Function uses a lot of stack
+
 bool Ray::Vk::Renderer::InitPipelines(ILog *log,
                                       const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {
     SmallVector<std::tuple<Shader &, std::string_view, Span<const uint8_t>, eShaderType, bool>, 32> shaders_to_init = {
@@ -2862,6 +2865,8 @@ bool Ray::Vk::Renderer::InitPipelines(ILog *log,
 
     return result;
 }
+
+#pragma warning(pop)
 
 Ray::RendererBase *Ray::Vk::CreateRenderer(const settings_t &s, ILog *log,
                                            const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {

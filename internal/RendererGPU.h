@@ -627,6 +627,9 @@ inline void Ray::NS::Renderer::UpdateFilterTable(CommandBuffer cmd_buf, const eP
     CopyBufferToBuffer(stage_buf, 0, filter_table_, 0, FILTER_TABLE_SIZE * sizeof(float), cmd_buf);
 }
 
+#pragma warning(push)
+#pragma warning(disable : 6262) // Function uses a lot of stack
+
 inline Ray::unet_filter_properties_t
 Ray::NS::Renderer::InitUNetFilter(const bool alias_memory,
                                   const std::function<void(int, int, ParallelForFunction &&)> &parallel_for) {
@@ -728,6 +731,8 @@ Ray::NS::Renderer::InitUNetFilter(const bool alias_memory,
 
     return out_props;
 }
+
+#pragma warning(pop)
 
 inline void Ray::NS::Renderer::UpdateUNetFilterMemory(CommandBuffer cmd_buf) {
     unet_tensors_heap_ = {};

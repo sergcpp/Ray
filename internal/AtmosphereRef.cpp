@@ -702,7 +702,7 @@ std::pair<Ray::Ref::fvec4, Ray::Ref::fvec4> Ray::Ref::IntegrateScatteringMain(
             }
 
             fvec4 multiscattered_lum = 0.0f;
-            if (!multiscatter_lut.empty() && SKY_SINGLE_SCATTER == 0) {
+            if (!multiscatter_lut.empty()) {
                 fvec2 _uv =
                     saturate(fvec2(view_zenith_cos_angle * 0.5f + 0.5f, local_height / params.atmosphere_height));
                 _uv = fvec2(from_unit_to_sub_uvs(_uv.get<0>(), SKY_MULTISCATTER_LUT_RES),
@@ -730,7 +730,7 @@ std::pair<Ray::Ref::fvec4, Ray::Ref::fvec4> Ray::Ref::IntegrateScatteringMain(
             }
 
             fvec4 multiscattered_lum = 0.0f;
-            if (!multiscatter_lut.empty() && SKY_SINGLE_SCATTER == 0) {
+            if (!multiscatter_lut.empty()) {
                 fvec2 _uv =
                     saturate(fvec2(view_zenith_cos_angle * 0.5f + 0.5f, local_height / params.atmosphere_height));
                 _uv = fvec2(from_unit_to_sub_uvs(_uv.get<0>(), SKY_MULTISCATTER_LUT_RES),
@@ -875,7 +875,7 @@ Ray::Ref::fvec4 Ray::Ref::IntegrateScattering(const atmosphere_params_t &params,
                         LutTransmittanceParamsToUv(params, local_height + params.planet_radius, view_zenith_cos_angle);
                     light_transmittance = SampleTransmittanceLUT(transmittance_lut, uv);
 
-                    if (!multiscatter_lut.empty() && SKY_SINGLE_SCATTER == 0) {
+                    if (!multiscatter_lut.empty()) {
                         fvec2 _uv = saturate(
                             fvec2(view_zenith_cos_angle * 0.5f + 0.5f, local_height / params.atmosphere_height));
                         _uv = fvec2(from_unit_to_sub_uvs(_uv.get<0>(), SKY_MULTISCATTER_LUT_RES),
@@ -890,7 +890,7 @@ Ray::Ref::fvec4 Ray::Ref::IntegrateScattering(const atmosphere_params_t &params,
                         LutTransmittanceParamsToUv(params, local_height + params.planet_radius, view_zenith_cos_angle);
                     moon_transmittance = SampleTransmittanceLUT(transmittance_lut, uv);
 
-                    if (!multiscatter_lut.empty() && SKY_SINGLE_SCATTER == 0) {
+                    if (!multiscatter_lut.empty()) {
                         fvec2 _uv = saturate(
                             fvec2(view_zenith_cos_angle * 0.5f + 0.5f, local_height / params.atmosphere_height));
                         _uv = fvec2(from_unit_to_sub_uvs(_uv.get<0>(), SKY_MULTISCATTER_LUT_RES),
@@ -919,8 +919,7 @@ Ray::Ref::fvec4 Ray::Ref::IntegrateScattering(const atmosphere_params_t &params,
                         const float cloud_shadow =
                             TraceCloudShadow(params, rand_offset_shadow, local_position, light_dir);
 
-                        const float light_term = SKY_SINGLE_SCATTER != 0 ? expf(-cloud_shadow) * CloudPhaseFunction(costh)
-                                                                         : GetLightEnergy(cloud_shadow, local_density, phase_w);
+                        const float light_term = GetLightEnergy(cloud_shadow, local_density, phase_w);
                         clouds += total_transmittance *
                                   (planet_shadow * light_term +
                                     SKY_CLOUD_AMBIENT_GAIN * ambient_visibility * multiscattered_lum) *
@@ -930,9 +929,7 @@ Ray::Ref::fvec4 Ray::Ref::IntegrateScattering(const atmosphere_params_t &params,
                         const float cloud_shadow =
                             TraceCloudShadow(params, rand_offset_shadow, local_position, moon_dir);
 
-                        const float ss_term = expf(-cloud_shadow) * CloudPhaseFunction(moon_costh);
-                        const float light_term = SKY_SINGLE_SCATTER != 0 ? ss_term
-                                                                         : GetLightEnergy(cloud_shadow, local_density, moon_phase_w);
+                        const float light_term = GetLightEnergy(cloud_shadow, local_density, moon_phase_w);
                         clouds += moon_irradiance * total_transmittance *
                                   (light_term +
                                     SKY_CLOUD_AMBIENT_GAIN * ambient_visibility * moon_multiscattered_lum) *
@@ -959,8 +956,8 @@ Ray::Ref::fvec4 Ray::Ref::IntegrateScattering(const atmosphere_params_t &params,
     //
     // Cirrus clouds
     //
-    // Cirrus is not modeled by the PT integrator, so the SS comparison mode excludes it too
-    if (SKY_SINGLE_SCATTER == 0 && planet_intersection.get<0>() < 0 && clouds_intersection.get<1>() > 0 && params.cirrus_clouds_amount > 0.0f &&
+    // Cirrus is not modeled by the PT integrator
+    if (planet_intersection.get<0>() < 0 && clouds_intersection.get<1>() > 0 && params.cirrus_clouds_amount > 0.0f &&
         light_brightness > 0.0f) {
         fvec4 cirrus_coords =
             3e-4f * fvec4{params.clouds_offset_z, params.clouds_offset_x, 0, 0} +
