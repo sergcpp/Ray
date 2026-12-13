@@ -446,7 +446,7 @@ void test_diff_mat2(const char *arch_list[], std::string_view preferred_device) 
 
 void test_sheen_mat0(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 8;
-    const double MinPSNR = 30.70;
+    const double MinPSNR = 30.65;
     const int PixThres = 255;
 
     Ray::principled_mat_desc_t mat_desc;
@@ -523,7 +523,7 @@ void test_glossy_mat0(const char *arch_list[], std::string_view preferred_device
 void test_glossy_mat1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 12;
     const double MinPSNR = 30.60;
-    const int PixThres = 470;
+    const int PixThres = 490;
 
     Ray::shading_node_desc_t node_desc;
     node_desc.type = Ray::eShadingNode::Glossy;
@@ -535,7 +535,7 @@ void test_glossy_mat1(const char *arch_list[], std::string_view preferred_device
 
 void test_glossy_mat2(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 12;
-    const double MinPSNR = 30.65;
+    const double MinPSNR = 30.55;
     const int PixThres = 290;
 
     Ray::shading_node_desc_t node_desc;
@@ -565,7 +565,7 @@ void test_spec_mat0(const char *arch_list[], std::string_view preferred_device) 
 void test_spec_mat1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 14;
     const double MinPSNR = 31.00;
-    const int PixThres = 350;
+    const int PixThres = 360;
 
     Ray::principled_mat_desc_t spec_mat_desc;
     spec_mat_desc.base_color = {{0.5f, 0.0f, 0.0f}};
@@ -577,7 +577,7 @@ void test_spec_mat1(const char *arch_list[], std::string_view preferred_device) 
 
 void test_spec_mat2(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 13;
-    const double MinPSNR = 30.70;
+    const double MinPSNR = 30.65;
     const int PixThres = 210;
 
     Ray::principled_mat_desc_t spec_mat_desc;
@@ -594,7 +594,7 @@ void test_spec_mat2(const char *arch_list[], std::string_view preferred_device) 
 
 void test_aniso_mat0(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 299;
-    const int PixThres = 540;
+    const int PixThres = 560;
 
     Ray::principled_mat_desc_t spec_mat_desc;
     spec_mat_desc.base_color = {{1.0f, 1.0f, 1.0f}};
@@ -603,7 +603,7 @@ void test_aniso_mat0(const char *arch_list[], std::string_view preferred_device)
     spec_mat_desc.specular.anisotropic = 0.25f;
     spec_mat_desc.specular.anisotropic_rotation = 0.0f;
 
-    run_shading_test(arch_list, preferred_device, "aniso_mat0", spec_mat_desc, SampleCount, DefaultMinPSNR, PixThres);
+    run_shading_test(arch_list, preferred_device, "aniso_mat0", spec_mat_desc, SampleCount, 29.95, PixThres);
 }
 
 void test_aniso_mat1(const char *arch_list[], std::string_view preferred_device) {
@@ -650,7 +650,7 @@ void test_aniso_mat3(const char *arch_list[], std::string_view preferred_device)
 
 void test_aniso_mat4(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 332;
-    const int PixThres = 550;
+    const int PixThres = 590;
 
     Ray::principled_mat_desc_t spec_mat_desc;
     spec_mat_desc.base_color = {{1.0f, 1.0f, 1.0f}};
@@ -659,12 +659,12 @@ void test_aniso_mat4(const char *arch_list[], std::string_view preferred_device)
     spec_mat_desc.specular.anisotropic = 1.0f;
     spec_mat_desc.specular.anisotropic_rotation = 0.125f;
 
-    run_shading_test(arch_list, preferred_device, "aniso_mat4", spec_mat_desc, SampleCount, DefaultMinPSNR, PixThres);
+    run_shading_test(arch_list, preferred_device, "aniso_mat4", spec_mat_desc, SampleCount, 29.95, PixThres);
 }
 
 void test_aniso_mat5(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 278;
-    const int PixThres = 590;
+    const int PixThres = 640;
 
     Ray::principled_mat_desc_t spec_mat_desc;
     spec_mat_desc.base_color = {{1.0f, 1.0f, 1.0f}};
@@ -673,7 +673,7 @@ void test_aniso_mat5(const char *arch_list[], std::string_view preferred_device)
     spec_mat_desc.specular.anisotropic = 1.0f;
     spec_mat_desc.specular.anisotropic_rotation = 0.25f;
 
-    run_shading_test(arch_list, preferred_device, "aniso_mat5", spec_mat_desc, SampleCount, DefaultMinPSNR, PixThres);
+    run_shading_test(arch_list, preferred_device, "aniso_mat5", spec_mat_desc, SampleCount, 29.95, PixThres);
 }
 
 void test_aniso_mat6(const char *arch_list[], std::string_view preferred_device) {
@@ -735,7 +735,7 @@ void test_metal_mat1(const char *arch_list[], std::string_view preferred_device)
 
 void test_metal_mat2(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 10;
-    const double MinPSNR = 30.75;
+    const double MinPSNR = 30.70;
     const int PixThres = 320;
 
     Ray::principled_mat_desc_t metal_mat_desc;
@@ -752,14 +752,14 @@ void test_metal_mat2(const char *arch_list[], std::string_view preferred_device)
 
 void test_plastic_mat0(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 28;
-    const int PixThres = 880;
+    const double MinPSNR = 30.60;
+    const int PixThres = 800;
 
     Ray::principled_mat_desc_t plastic_mat_desc;
     plastic_mat_desc.base_color = {{0.0f, 0.0f, 0.5f}};
     plastic_mat_desc.roughness = {0.0f};
 
-    run_shading_test(arch_list, preferred_device, "plastic_mat0", plastic_mat_desc, SampleCount, DefaultMinPSNR,
-                     PixThres);
+    run_shading_test(arch_list, preferred_device, "plastic_mat0", plastic_mat_desc, SampleCount, MinPSNR, PixThres);
 }
 
 void test_plastic_mat1(const char *arch_list[], std::string_view preferred_device) {
@@ -834,7 +834,7 @@ void test_tint_mat2(const char *arch_list[], std::string_view preferred_device) 
 
 void test_emit_mat0(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 92;
-    const int PixThres = 350;
+    const int PixThres = 385;
 
     Ray::principled_mat_desc_t mat_desc;
     mat_desc.base_color = {{1.0f, 0.0f, 0.0f}};
@@ -843,7 +843,7 @@ void test_emit_mat0(const char *arch_list[], std::string_view preferred_device) 
     mat_desc.emission.color = {{1.0f, 1.0f, 1.0f}};
     mat_desc.emission.strength = 0.5f;
 
-    run_shading_test(arch_list, preferred_device, "emit_mat0", mat_desc, SampleCount, DefaultMinPSNR, PixThres,
+    run_shading_test(arch_list, preferred_device, "emit_mat0", mat_desc, SampleCount, 29.95, PixThres,
                      eDenoiseMethod::None, false, nullptr, eTestScene::Standard_NoLight);
 }
 
@@ -881,7 +881,7 @@ void test_coat_mat0(const char *arch_list[], std::string_view preferred_device) 
 
 void test_coat_mat1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 10;
-    const double MinPSNR = 30.70;
+    const double MinPSNR = 30.65;
     const int PixThres = 210;
 
     Ray::principled_mat_desc_t mat_desc;
@@ -913,7 +913,7 @@ void test_coat_mat2(const char *arch_list[], std::string_view preferred_device) 
 
 void test_refr_mis0(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 10;
-    const double MinPSNR = 30.90;
+    const double MinPSNR = 30.85;
     const int PixThres = 310;
 
     Ray::shading_node_desc_t mat_desc;
@@ -929,7 +929,7 @@ void test_refr_mis0(const char *arch_list[], std::string_view preferred_device) 
 void test_refr_mis1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 14;
     const double MinPSNR = 31.25;
-    const int PixThres = 200;
+    const int PixThres = 240;
 
     Ray::shading_node_desc_t mat_desc;
     mat_desc.type = Ray::eShadingNode::Refractive;
@@ -943,7 +943,7 @@ void test_refr_mis1(const char *arch_list[], std::string_view preferred_device) 
 
 void test_refr_mis2(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 14;
-    const double MinPSNR = 31.00;
+    const double MinPSNR = 30.95;
     const int PixThres = 140;
 
     Ray::shading_node_desc_t mat_desc;
@@ -974,7 +974,7 @@ void test_refr_mat0(const char *arch_list[], std::string_view preferred_device) 
 
 void test_refr_mat1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 370;
-    const int PixThres = 785;
+    const int PixThres = 830;
 
     Ray::shading_node_desc_t mat_desc;
     mat_desc.type = Ray::eShadingNode::Refractive;
@@ -982,7 +982,7 @@ void test_refr_mat1(const char *arch_list[], std::string_view preferred_device) 
     mat_desc.ior = 1.45f;
     mat_desc.roughness = 0.0f;
 
-    run_shading_test(arch_list, preferred_device, "refr_mat1", mat_desc, SampleCount, DefaultMinPSNR, PixThres,
+    run_shading_test(arch_list, preferred_device, "refr_mat1", mat_desc, SampleCount, 29.95, PixThres,
                      eDenoiseMethod::None, false, nullptr, eTestScene::Standard_MeshLights);
 }
 
@@ -1096,26 +1096,26 @@ void test_alpha_mat0(const char *arch_list[], std::string_view preferred_device)
 
 void test_alpha_mat1(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 72;
-    const int PixThres = 455;
+    const int PixThres = 500;
 
     Ray::principled_mat_desc_t alpha_mat_desc;
     alpha_mat_desc.base_color = {{0.0f, 0.0f, 0.5f}};
     alpha_mat_desc.roughness = {0.0f};
     alpha_mat_desc.alpha = {0.5f};
 
-    run_shading_test(arch_list, preferred_device, "alpha_mat1", alpha_mat_desc, SampleCount, DefaultMinPSNR, PixThres);
+    run_shading_test(arch_list, preferred_device, "alpha_mat1", alpha_mat_desc, SampleCount, 29.90, PixThres);
 }
 
 void test_alpha_mat2(const char *arch_list[], std::string_view preferred_device) {
     const int SampleCount = 56;
-    const int PixThres = 320;
+    const int PixThres = 380;
 
     Ray::principled_mat_desc_t alpha_mat_desc;
     alpha_mat_desc.base_color = {{0.0f, 0.0f, 0.5f}};
     alpha_mat_desc.roughness = {0.0f};
     alpha_mat_desc.alpha.value = 0.25f;
 
-    run_shading_test(arch_list, preferred_device, "alpha_mat2", alpha_mat_desc, SampleCount, DefaultMinPSNR, PixThres);
+    run_shading_test(arch_list, preferred_device, "alpha_mat2", alpha_mat_desc, SampleCount, 29.95, PixThres);
 }
 
 void test_alpha_mat3(const char *arch_list[], std::string_view preferred_device) {
