@@ -189,13 +189,14 @@ const float SKY_CLOUDS_OFFSET_SCALE = 0.00007f;
 const float SKY_CLOUD_EXTINCTION = 0.1f;
 // coverage edge sharpness ramp, 0 = soft HZD remap. Mirrors Eng CLOUDS_EDGE_SHARPNESS
 const float SKY_CLOUDS_EDGE_SHARPNESS = 0.92f;
-// Wrenninge MS fit: per-channel optical-depth scale and gain inside GetLightEnergy. dl is true tau.
-const float SKY_CLOUD_EXP_SCALE_R = 0.8f;
-const float SKY_CLOUD_EXP_SCALE_G = 0.2f;
-const float SKY_CLOUD_EXP_SCALE_B = 0.02f;
-const float SKY_CLOUD_GAIN_R = 2.1f;
-const float SKY_CLOUD_GAIN_G = 0.84f;
-const float SKY_CLOUD_GAIN_B = 0.42f;
+// Wrenninge MS octaves 1-3 (octave k ~ scattering order k): depth scale and gain inside GetLightEnergy,
+// dl is true tau. Mirrors Eng Constants.inl
+const float SKY_CLOUD_EXP_SCALE_OCT1 = 0.8f;
+const float SKY_CLOUD_EXP_SCALE_OCT2 = 0.2f;
+const float SKY_CLOUD_EXP_SCALE_OCT3 = 0.02f;
+const float SKY_CLOUD_GAIN_OCT1 = 2.1f;
+const float SKY_CLOUD_GAIN_OCT2 = 0.84f;
+const float SKY_CLOUD_GAIN_OCT3 = 0.42f;
 // gain of the air multiscatter LUT term inside the cloud march; the PT has no such term
 const float SKY_CLOUD_AMBIENT_GAIN = 1.0f;
 // Normalizes the mean linear value of the moon texture (~0.318) to the physical lunar albedo (~0.113), so that

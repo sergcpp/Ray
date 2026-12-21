@@ -239,8 +239,8 @@ fvec4 PhaseWrenninge(float mu) {
 // dC is the low lod sample of density at the given sample position.
 float GetLightEnergy(const float dl, const float dC, const fvec4 &phase_probability) {
     // Wrenninge multi scatter approximation
-    const auto exp_scale = fvec4(SKY_CLOUD_EXP_SCALE_R, SKY_CLOUD_EXP_SCALE_G, SKY_CLOUD_EXP_SCALE_B, 0.0f);
-    const auto total_scale = fvec4(SKY_CLOUD_GAIN_R, SKY_CLOUD_GAIN_G, SKY_CLOUD_GAIN_B, 0.0f);
+    const auto exp_scale = fvec4(SKY_CLOUD_EXP_SCALE_OCT1, SKY_CLOUD_EXP_SCALE_OCT2, SKY_CLOUD_EXP_SCALE_OCT3, 0.0f);
+    const auto total_scale = fvec4(SKY_CLOUD_GAIN_OCT1, SKY_CLOUD_GAIN_OCT2, SKY_CLOUD_GAIN_OCT3, 0.0f);
     const fvec4 intensity_curve = exp(-dl * exp_scale);
     return dot(total_scale * phase_probability, intensity_curve);
 }
